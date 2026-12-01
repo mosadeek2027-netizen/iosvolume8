@@ -554,9 +554,10 @@ jobs:
 
           import java.io.BufferedReader;
           import java.io.FileReader;
+          import java.io.InputStreamReader;
           import java.util.ArrayList;
           import java.util.HashSet;
-          import java.util.List;
+          import java.util.LinkedHashSet;
           import java.util.Set;
 
           // Runs as root through app_process (not inside the app process). Adds the given packages to this
@@ -583,11 +584,23 @@ jobs:
               }
 
               private static String run(String listFile) throws Exception {
-                  List<String> pkgs = new ArrayList<>();
+                  Set<String> pkgs = new LinkedHashSet<>();
                   try (BufferedReader r = new BufferedReader(new FileReader(listFile))) {
                       String line;
                       while ((line = r.readLine()) != null) if (!line.trim().isEmpty()) pkgs.add(line.trim());
-                  }
+                  } catch (Exception ignored) { }
+                  // root sees every package, even ones the app itself cannot see
+                  try {
+                      Process pm = new ProcessBuilder("pm", "list", "packages", "-s").redirectErrorStream(true).start();
+                      try (BufferedReader r = new BufferedReader(new InputStreamReader(pm.getInputStream()))) {
+                          String line;
+                          while ((line = r.readLine()) != null) {
+                              if (line.startsWith("package:")) pkgs.add(line.substring(8).trim());
+                          }
+                      }
+                      pm.waitFor();
+                  } catch (Exception ignored) { }
+                  pkgs.remove(MODULE);
                   // the WAL flag keeps the database in WAL mode, as LSPosed's daemon uses it
                   SQLiteDatabase db = SQLiteDatabase.openDatabase(DB, null,
                           SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING);
@@ -626,7 +639,13 @@ jobs:
                       } finally {
                           db.endTransaction();
                       }
-                      return "ADDED " + added + " TOTAL " + pkgs.size();
+                      long inScope = 0;
+                      Cursor cc = byId
+                              ? db.rawQuery("SELECT COUNT(*) FROM scope WHERE mid=?", new String[]{String.valueOf(mid)})
+                              : db.rawQuery("SELECT COUNT(*) FROM scope WHERE module_pkg_name=?", new String[]{MODULE});
+                      if (cc.moveToFirst()) inScope = cc.getLong(0);
+                      cc.close();
+                      return "SYSTEM " + pkgs.size() + "\nADDED " + added + "\nINSCOPE " + inScope;
                   } finally {
                       db.close();
                   }
@@ -740,16 +759,36 @@ jobs:
                           .show());
                   box.addView(reboot);
 
+                  section(box, "حالة تحديد النطاق في LSPosed");
+                  scopeStatus = new TextView(this);
+                  scopeStatus.setTextSize(14);
+                  scopeStatus.setTextIsSelectable(true);
+                  scopeStatus.setPadding(0, 0, 0, 16);
+                  box.addView(scopeStatus);
+
+                  Button scopeBtn = new Button(this);
+                  scopeBtn.setText("تحديد كل تطبيقات النظام في LSPosed");
+                  scopeBtn.setOnClickListener(b -> autoScope());
+                  box.addView(scopeBtn);
+
                   ScrollView scroll = new ScrollView(this);
                   scroll.addView(box);
                   setContentView(scroll);
                   autoScope();
               }
 
+              private TextView scopeStatus;
+
+              private void setScopeStatus(String text) {
+                  runOnUiThread(() -> scopeStatus.setText(text));
+              }
+
               // adds every system app (launchable or not) to this module's LSPosed scope, using root.
               // LSPosed picks the change up after a reboot.
               private void autoScope() {
+                  setScopeStatus("جارٍ تحديد تطبيقات النظام في LSPosed...");
                   new Thread(() -> {
+                      String shown;
                       try {
                           File list = new File(getCacheDir(), "fx_system_pkgs.txt");
                           try (FileWriter w = new FileWriter(list)) {
@@ -762,24 +801,29 @@ jobs:
                           String cmd = "CLASSPATH=" + getApplicationInfo().sourceDir
                                   + " app_process /system/bin com.fontora.app.ScopeTool " + list.getAbsolutePath();
                           Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
-                          String result = "";
+                          StringBuilder sb = new StringBuilder();
                           try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                               String line;
                               while ((line = r.readLine()) != null) {
-                                  if (line.startsWith("ADDED") || line.startsWith("ERR")) result = line;
+                                  if (sb.length() < 1500) sb.append(line).append('\n');
                               }
                           }
                           p.waitFor();
-                          final String res = result;
-                          if (res.startsWith("ADDED")) {
-                              int added = Integer.parseInt(res.split(" ")[1]);
-                              if (added > 0) {
-                                  runOnUiThread(() -> Toast.makeText(this, "أُضيف " + added + " من تطبيقات النظام إلى نطاق LSPosed. أعد تشغيل الهاتف لتفعيلها", Toast.LENGTH_LONG).show());
-                              }
+                          String out = sb.toString().trim();
+                          if (out.isEmpty()) {
+                              shown = "لا يوجد ناتج: غالبا لم تُمنح صلاحية الروت للتطبيق";
+                          } else if (out.contains("INSCOPE")) {
+                              shown = out.replace("SYSTEM", "تطبيقات النظام الموجودة")
+                                      .replace("ADDED", "أُضيف الآن")
+                                      .replace("INSCOPE", "إجمالي ما في نطاق LSPosed")
+                                      + "\nأعد تشغيل الهاتف ليظهرها LSPosed.";
                           } else {
-                              runOnUiThread(() -> Toast.makeText(this, "تعذر تحديد نطاق LSPosed تلقائيا: " + (res.isEmpty() ? "لا توجد صلاحية روت" : res), Toast.LENGTH_LONG).show());
+                              shown = "فشل:\n" + out;
                           }
-                      } catch (Exception ignored) { }
+                      } catch (Exception e) {
+                          shown = "فشل: " + e;
+                      }
+                      setScopeStatus(shown);
                   }).start();
               }
 
