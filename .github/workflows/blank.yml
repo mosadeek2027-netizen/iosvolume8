@@ -65,7 +65,7 @@ jobs:
 
           // setting names stored in Settings.Global (written by the app through root, read by every hooked process)
           final class Keys {
-              static final String ON = "fx_on", MED = "fx_med";
+              static final String ON = "fx_on", MIN = "fx_min";
               static final String A_REG = "fx_a_reg", A_BOLD = "fx_a_bold";
               static final String B_REG = "fx_b_reg", B_BOLD = "fx_b_bold";
 
@@ -197,7 +197,8 @@ jobs:
                       "com.android.chrome", "com.google.android.googlequicksearchbox"));
 
               private static boolean done;
-              private static boolean medBold = true;
+              // fixed split: 100-500 use the regular font, 600-900 use the bold font
+              private static final int minWeight = 600;
               private static Typeface reg, bold, regItalic, boldItalic;
               // original system typeface -> our replacement
               private static final Map<Typeface, Typeface> sys = new IdentityHashMap<>();
@@ -239,7 +240,6 @@ jobs:
               private static void run(Application app, String pkg, boolean groupB) {
                   ContentResolver cr = app.getContentResolver();
                   if (Settings.Global.getInt(cr, Keys.ON, 0) != 1) return;
-                  medBold = Settings.Global.getInt(cr, Keys.MED, 1) == 1;
                   File dir = app.getCacheDir();
                   Typeface r = loadSetting(cr, dir, pkg, groupB ? Keys.B_REG : Keys.A_REG);
                   Typeface b = loadSetting(cr, dir, pkg, groupB ? Keys.B_BOLD : Keys.A_BOLD);
@@ -258,11 +258,30 @@ jobs:
               }
 
               // ---------- helpers ----------
-              private static int threshold() { return medBold ? 500 : 600; }
+              private static int threshold() { return minWeight; }
+
+              // Android weights: 100 thin, 200 extra-light, 300 light, 400 regular, 500 medium,
+              // 600 semi-bold, 700 bold, 800 extra-bold, 900 black
+              private static int nameWeight(String k) {
+                  if (k.contains("thin") || k.contains("hairline")) return 100;
+                  if (k.contains("extralight") || k.contains("extra-light") || k.contains("ultralight")) return 200;
+                  if (k.contains("light")) return 300;
+                  if (k.contains("medium")) return 500;
+                  if (k.contains("semibold") || k.contains("semi-bold") || k.contains("demibold")) return 600;
+                  if (k.contains("extrabold") || k.contains("extra-bold") || k.contains("ultrabold")) return 800;
+                  if (k.contains("bold")) return 700;
+                  if (k.contains("black") || k.contains("heavy")) return 900;
+                  return 400;
+              }
 
               private static boolean heavyName(String k) {
-                  return k.contains("bold") || k.contains("black") || k.contains("heavy")
-                          || (medBold && k.contains("medium"));
+                  return nameWeight(k) >= minWeight;
+              }
+
+              // weight asked through font variation settings, e.g. 'wght' 700 (-1 if none)
+              private static int variationWeight(String s) {
+                  java.util.regex.Matcher m = java.util.regex.Pattern.compile("wght['\"]?\\s*[=:]?\\s*(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(s);
+                  return m.find() ? Integer.parseInt(m.group(1)) : -1;
               }
 
               private static boolean uiName(String k) {
@@ -482,6 +501,47 @@ jobs:
                   } catch (Throwable t) {
                       XposedBridge.log("Fontora hook Paint.setTypeface: " + t);
                   }
+                  // heavy text asked through the variable-font weight axis (Samsung and Compose do this)
+                  try {
+                      XposedHelpers.findAndHookMethod(Paint.class, "setFontVariationSettings", String.class, new XC_MethodHook() {
+                          @Override
+                          protected void beforeHookedMethod(MethodHookParam param) {
+                              try {
+                                  String s = (String) param.args[0];
+                                  if (s == null) return;
+                                  int w = variationWeight(s);
+                                  if (w < 0) return;
+                                  Paint p = (Paint) param.thisObject;
+                                  Typeface cur = p.getTypeface();
+                                  if (cur != null && !isOurs(cur) && !sys.containsKey(cur)) return;
+                                  Typeface base = cur == null ? null : (sys.containsKey(cur) ? sys.get(cur) : cur);
+                                  p.setTypeface(target(w >= threshold(), base == regItalic || base == boldItalic));
+                                  param.setResult(true);
+                              } catch (Throwable ignored) { }
+                          }
+                      });
+                  } catch (Throwable t) {
+                      XposedBridge.log("Fontora hook Paint.setFontVariationSettings: " + t);
+                  }
+                  // apps that fake bold on a paint: give them the real bold font instead
+                  try {
+                      XposedHelpers.findAndHookMethod(Paint.class, "setFakeBoldText", boolean.class, new XC_MethodHook() {
+                          @Override
+                          protected void beforeHookedMethod(MethodHookParam param) {
+                              try {
+                                  if (!(Boolean) param.args[0]) return;
+                                  Paint p = (Paint) param.thisObject;
+                                  Typeface cur = p.getTypeface();
+                                  if (cur != null && !isOurs(cur) && !sys.containsKey(cur)) return;
+                                  Typeface base = cur == null ? null : (sys.containsKey(cur) ? sys.get(cur) : cur);
+                                  p.setTypeface(target(true, base == regItalic || base == boldItalic));
+                                  param.args[0] = false;
+                              } catch (Throwable ignored) { }
+                          }
+                      });
+                  } catch (Throwable t) {
+                      XposedBridge.log("Fontora hook Paint.setFakeBoldText: " + t);
+                  }
               }
           }
           EOF_F
@@ -632,13 +692,11 @@ jobs:
                   on.setOnCheckedChangeListener((b, checked) -> save(Keys.ON, checked ? 1 : 0));
                   box.addView(on);
 
-                  Switch med = new Switch(this);
-                  med.setText("الوزن المتوسط (Medium) يستخدم الخط العريض");
-                  med.setTextSize(16);
-                  med.setPadding(0, 16, 0, 32);
-                  med.setChecked(read(Keys.MED, 1) == 1);
-                  med.setOnCheckedChangeListener((b, checked) -> save(Keys.MED, checked ? 1 : 0));
-                  box.addView(med);
+                  TextView weights = new TextView(this);
+                  weights.setTextSize(14);
+                  weights.setPadding(0, 8, 0, 16);
+                  weights.setText("الأوزان 100 إلى 500 تستخدم الخط العادي، و600 إلى 900 تستخدم الخط العريض.");
+                  box.addView(weights);
 
                   section(box, "القسم 1 (الخط الأساسي): تطبيق جوجل وكروم + كل تطبيق آخر مثبت أو غير مذكور");
                   picker(box, "عادي", Keys.B_REG);
