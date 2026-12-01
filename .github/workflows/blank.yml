@@ -29,13 +29,14 @@ jobs:
           android {
               namespace 'com.my.barspacing'
               compileSdk 34
-              defaultConfig { applicationId 'com.my.barspacing'; minSdk 31; targetSdk 34; versionCode 3; versionName '3.0' }
+              defaultConfig { applicationId 'com.my.barspacing'; minSdk 31; targetSdk 34; versionCode 4; versionName '4.0' }
           }
           dependencies { compileOnly 'de.robv.android.xposed:api:82' }
           EOF_F
           mkdir -p 'app/src/main'
           cat > 'app/src/main/AndroidManifest.xml' <<'EOF_F'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
               <application android:label="Bar Spacing" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -44,7 +45,7 @@ jobs:
                       </intent-filter>
                   </activity>
                   <meta-data android:name="xposedmodule" android:value="true" />
-                  <meta-data android:name="xposeddescription" android:value="Move the left and right status bar groups" />
+                  <meta-data android:name="xposeddescription" android:value="Status bar spacing, scale, notch and fonts" />
                   <meta-data android:name="xposedminversion" android:value="82" />
                   <meta-data android:name="xposedscope" android:resource="@array/scope" />
               </application>
@@ -52,7 +53,7 @@ jobs:
           EOF_F
           mkdir -p 'app/src/main/res/values'
           cat > 'app/src/main/res/values/arrays.xml' <<'EOF_F'
-          <resources><string-array name="scope"><item>com.android.systemui</item></string-array></resources>
+          <resources><string-array name="scope"><item>com.android.systemui</item><item>com.android.settings</item><item>com.sec.android.app.launcher</item><item>com.samsung.android.dialer</item><item>com.samsung.android.incallui</item><item>com.samsung.android.messaging</item><item>com.samsung.android.app.contacts</item><item>com.sec.android.gallery3d</item><item>com.sec.android.app.camera</item><item>com.sec.android.app.clockpackage</item><item>com.samsung.android.calendar</item><item>com.samsung.android.app.notes</item><item>com.sec.android.app.popupcalculator</item><item>com.samsung.android.honeyboard</item><item>com.instagram.android</item><item>com.whatsapp</item><item>org.telegram.messenger</item><item>com.openai.chatgpt</item><item>com.android.chrome</item><item>com.google.android.googlequicksearchbox</item></string-array></resources>
           EOF_F
           mkdir -p 'app/src/main/assets'
           cat > 'app/src/main/assets/xposed_init' <<'EOF_F'
@@ -81,6 +82,11 @@ jobs:
           public class Hook implements IXposedHookLoadPackage {
               @Override
               public void handleLoadPackage(XC_LoadPackage.LoadPackageParam p) {
+                  try {
+                      FontHook.install(p);
+                  } catch (Throwable t) {
+                      XposedBridge.log("BarSpacing font: " + t);
+                  }
                   if (!p.packageName.equals("com.android.systemui")) return;
                   XposedHelpers.findAndHookMethod("com.android.systemui.statusbar.phone.PhoneStatusBarView",
                           p.classLoader, "onAttachedToWindow", new XC_MethodHook() {
@@ -148,6 +154,222 @@ jobs:
           }
           EOF_F
           mkdir -p 'app/src/main/java/com/my/barspacing'
+          cat > 'app/src/main/java/com/my/barspacing/FontHook.java' <<'EOF_F'
+          package com.my.barspacing;
+
+          import android.app.Application;
+          import android.content.ContentResolver;
+          import android.content.Context;
+          import android.content.pm.ApplicationInfo;
+          import android.graphics.Typeface;
+          import android.provider.Settings;
+
+          import java.io.File;
+          import java.io.FileOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.util.Arrays;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.zip.ZipEntry;
+          import java.util.zip.ZipFile;
+
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+          // Replaces the default app font inside each hooked process.
+          // Group A: system apps + a few chat apps. Group B: everything else (user apps, Google, Chrome).
+          // Fonts are read from installed font APKs; the setting value is "apkPath|entryInsideApk".
+          final class FontHook {
+              static final String ON = "sbs_font_on", MED = "sbs_font_med";
+              static final String[] KEYS_A = {"sbs_fa_reg", "sbs_fa_bold"};
+              static final String[] KEYS_B = {"sbs_fb_reg", "sbs_fb_bold"};
+
+              private static final Set<String> FORCE_A = new HashSet<>(Arrays.asList(
+                      "com.instagram.android", "com.whatsapp", "com.whatsapp.w4b",
+                      "org.telegram.messenger", "org.telegram.messenger.web", "com.openai.chatgpt"));
+              // Samsung ships these as system apps, but they belong to group B
+              private static final Set<String> FORCE_B = new HashSet<>(Arrays.asList(
+                      "com.android.chrome", "com.google.android.googlequicksearchbox"));
+
+              private static boolean done;
+              private static boolean medBold = true;
+              private static Typeface reg, bold, regItalic, boldItalic;
+
+              static void install(XC_LoadPackage.LoadPackageParam p) {
+                  if (!p.isFirstApplication || p.appInfo == null) return;
+                  if (p.packageName.equals("android") || p.packageName.equals("com.my.barspacing")) return;
+                  final boolean groupB = isGroupB(p.packageName, p.appInfo);
+                  XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          if (done) return;
+                          done = true;
+                          try {
+                              run((Application) param.thisObject, groupB);
+                          } catch (Throwable t) {
+                              XposedBridge.log("BarSpacing font: " + t);
+                          }
+                      }
+                  });
+              }
+
+              private static boolean isGroupB(String pkg, ApplicationInfo ai) {
+                  if (FORCE_B.contains(pkg)) return true;
+                  if (FORCE_A.contains(pkg)) return false;
+                  boolean system = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+                  return !system;
+              }
+
+              private static void run(Application app, boolean groupB) throws Exception {
+                  ContentResolver cr = app.getContentResolver();
+                  if (Settings.Global.getInt(cr, ON, 0) != 1) return;
+                  medBold = Settings.Global.getInt(cr, MED, 1) == 1;
+                  String[] keys = groupB ? KEYS_B : KEYS_A;
+                  File dir = app.getCacheDir();
+                  Typeface r = load(dir, Settings.Global.getString(cr, keys[0]));
+                  Typeface b = load(dir, Settings.Global.getString(cr, keys[1]));
+                  if (r == null && b == null) return;
+                  if (r == null) r = Typeface.DEFAULT;
+                  if (b == null) b = (r == Typeface.DEFAULT) ? Typeface.DEFAULT_BOLD : Typeface.create(r, Typeface.BOLD);
+                  reg = r;
+                  bold = b;
+                  regItalic = Typeface.create(r, Typeface.ITALIC);
+                  boldItalic = Typeface.create(b, Typeface.ITALIC);
+                  applyStatics();
+                  hookCreate();
+              }
+
+              // copies the font out of the font APK into this app's cache (once) and loads it
+              private static Typeface load(File dir, String spec) {
+                  try {
+                      if (spec == null || spec.equals("none")) return null;
+                      int i = spec.indexOf('|');
+                      if (i <= 0) return null;
+                      String apk = spec.substring(0, i), entry = spec.substring(i + 1);
+                      File src = new File(apk);
+                      if (!src.canRead()) return null;
+                      String ext = entry.toLowerCase().endsWith(".otf") ? ".otf" : ".ttf";
+                      File out = new File(dir, "sbs_" + Integer.toHexString((apk + "|" + entry).hashCode())
+                              + "_" + (src.lastModified() / 1000) + ext);
+                      if (!out.exists() || out.length() == 0) {
+                          try (ZipFile zip = new ZipFile(src)) {
+                              ZipEntry ze = zip.getEntry(entry);
+                              if (ze == null) return null;
+                              File tmp = new File(dir, out.getName() + "." + android.os.Process.myPid() + ".tmp");
+                              try (InputStream in = zip.getInputStream(ze); OutputStream os = new FileOutputStream(tmp)) {
+                                  byte[] buf = new byte[16384];
+                                  int n;
+                                  while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                              }
+                              if (!tmp.renameTo(out)) {
+                                  tmp.delete();
+                                  if (!out.exists()) return null;
+                              }
+                          }
+                      }
+                      return Typeface.createFromFile(out);
+                  } catch (Throwable t) {
+                      XposedBridge.log("BarSpacing font load failed: " + t);
+                      return null;
+                  }
+              }
+
+              private static boolean heavyName(String k) {
+                  return k.contains("bold") || k.contains("black") || k.contains("heavy")
+                          || (medBold && k.contains("medium"));
+              }
+
+              private static boolean uiName(String k) {
+                  return k.startsWith("sans-serif") || k.startsWith("sec") || k.startsWith("roboto")
+                          || k.startsWith("google-sans");
+              }
+
+              @SuppressWarnings("unchecked")
+              private static void applyStatics() {
+                  setStatic("DEFAULT", reg);
+                  setStatic("DEFAULT_BOLD", bold);
+                  setStatic("SANS_SERIF", reg);
+                  try {
+                      Typeface[] d = (Typeface[]) XposedHelpers.getStaticObjectField(Typeface.class, "sDefaults");
+                      if (d != null && d.length >= 4) {
+                          d[0] = reg;
+                          d[1] = bold;
+                          d[2] = regItalic;
+                          d[3] = boldItalic;
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log("BarSpacing sDefaults: " + t);
+                  }
+                  try {
+                      Map<String, Typeface> map = (Map<String, Typeface>) XposedHelpers.getStaticObjectField(Typeface.class, "sSystemFontMap");
+                      if (map != null) {
+                          Map<String, Typeface> copy = new HashMap<>(map);
+                          for (String k : copy.keySet()) {
+                              if (uiName(k)) copy.put(k, heavyName(k) ? bold : reg);
+                          }
+                          try {
+                              map.putAll(copy);
+                          } catch (UnsupportedOperationException e) {
+                              XposedHelpers.setStaticObjectField(Typeface.class, "sSystemFontMap", copy);
+                          }
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log("BarSpacing sSystemFontMap: " + t);
+                  }
+                  try {
+                      XposedHelpers.callStaticMethod(Typeface.class, "setDefault", reg);
+                  } catch (Throwable t) {
+                      XposedBridge.log("BarSpacing setDefault: " + t);
+                  }
+              }
+
+              private static void setStatic(String name, Typeface v) {
+                  try {
+                      XposedHelpers.setStaticObjectField(Typeface.class, name, v);
+                  } catch (Throwable t) {
+                      XposedBridge.log("BarSpacing " + name + ": " + t);
+                  }
+              }
+
+              // apps ask for bold through Typeface.create; hand them our bold file instead of synthetic bold
+              private static void hookCreate() {
+                  XC_MethodHook h = new XC_MethodHook() {
+                      @Override
+                      protected void beforeHookedMethod(MethodHookParam param) {
+                          try {
+                              Typeface fam = (Typeface) param.args[0];
+                              if (fam != null && fam != reg && fam != bold) return;
+                              int weight;
+                              boolean italic;
+                              if (param.args.length == 3) {
+                                  weight = (Integer) param.args[1];
+                                  italic = (Boolean) param.args[2];
+                              } else {
+                                  int style = (Integer) param.args[1];
+                                  weight = (style & Typeface.BOLD) != 0 ? 700 : 400;
+                                  italic = (style & Typeface.ITALIC) != 0;
+                              }
+                              boolean heavy = fam == bold || weight >= (medBold ? 500 : 600);
+                              param.setResult(heavy ? (italic ? boldItalic : bold) : (italic ? regItalic : reg));
+                          } catch (Throwable ignored) {
+                          }
+                      }
+                  };
+                  try {
+                      XposedHelpers.findAndHookMethod(Typeface.class, "create", Typeface.class, int.class, h);
+                      XposedHelpers.findAndHookMethod(Typeface.class, "create", Typeface.class, int.class, boolean.class, h);
+                  } catch (Throwable t) {
+                      XposedBridge.log("BarSpacing hook create: " + t);
+                  }
+              }
+          }
+          EOF_F
+          mkdir -p 'app/src/main/java/com/my/barspacing'
           cat > 'app/src/main/java/com/my/barspacing/NotchView.java' <<'EOF_F'
           package com.my.barspacing;
 
@@ -201,6 +423,9 @@ jobs:
           package com.my.barspacing;
 
           import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.pm.ApplicationInfo;
+          import android.content.pm.PackageManager;
           import android.os.Bundle;
           import android.widget.ScrollView;
           import android.widget.Switch;
@@ -210,6 +435,13 @@ jobs:
           import android.widget.SeekBar;
           import android.widget.TextView;
           import android.widget.Toast;
+
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.Enumeration;
+          import java.util.List;
+          import java.util.zip.ZipEntry;
+          import java.util.zip.ZipFile;
 
           public class MainActivity extends Activity {
               private static final int MIN = -40, MAX = 100;
@@ -255,6 +487,7 @@ jobs:
                       }
                   });
                   box.addView(reset);
+                  addFontSection(box);
                   ScrollView scroll = new ScrollView(this);
                   scroll.addView(box);
                   setContentView(scroll);
@@ -282,17 +515,176 @@ jobs:
                   return bar;
               }
 
-              private void save(String key, int value) {
+              private void save(String key, int value) { run("settings put global " + key + " " + value, true); }
+
+              private void saveStr(String key, String value) { run("settings put global " + key + " '" + value + "'", true); }
+
+              private void run(String cmd, boolean strict) {
                   new Thread(() -> {
                       try {
-                          int code = new ProcessBuilder("su", "-c", "settings put global " + key + " " + value).start().waitFor();
-                          if (code != 0) fail();
-                      } catch (Exception e) { fail(); }
+                          int code = new ProcessBuilder("su", "-c", cmd).start().waitFor();
+                          if (code != 0 && strict) fail();
+                      } catch (Exception e) { if (strict) fail(); }
                   }).start();
               }
 
               private void fail() {
                   runOnUiThread(() -> Toast.makeText(this, "امنح التطبيق صلاحية الروت", Toast.LENGTH_LONG).show());
+              }
+
+              // ---------- fonts ----------
+              private static class FontApk {
+                  String label, pkg, path;
+                  List<String> files = new ArrayList<>();
+                  boolean fontish() { return (pkg + " " + label).toLowerCase().contains("font"); }
+              }
+
+              private List<FontApk> scanned;
+
+              private void addFontSection(LinearLayout box) {
+                  TextView head = new TextView(this);
+                  head.setTextSize(22);
+                  head.setPadding(0, 96, 0, 16);
+                  head.setText("الخط");
+                  box.addView(head);
+                  Switch on = new Switch(this);
+                  on.setText("تفعيل تغيير الخط");
+                  on.setTextSize(18);
+                  on.setPadding(0, 16, 0, 16);
+                  on.setChecked(read("sbs_font_on", 0) == 1);
+                  on.setOnCheckedChangeListener((b, checked) -> save("sbs_font_on", checked ? 1 : 0));
+                  box.addView(on);
+                  Switch med = new Switch(this);
+                  med.setText("الوزن المتوسط (Medium) يستخدم الخط العريض");
+                  med.setTextSize(16);
+                  med.setPadding(0, 16, 0, 32);
+                  med.setChecked(read("sbs_font_med", 1) == 1);
+                  med.setOnCheckedChangeListener((b, checked) -> save("sbs_font_med", checked ? 1 : 0));
+                  box.addView(med);
+                  section(box, "القسم 1: النظام والإعدادات وتطبيقات النظام + انستغرام وواتساب وتيليجرام وChatGPT");
+                  picker(box, "عادي", "sbs_fa_reg");
+                  picker(box, "عريض", "sbs_fa_bold");
+                  section(box, "القسم 2: جوجل وكروم وباقي التطبيقات المثبتة");
+                  picker(box, "عادي", "sbs_fb_reg");
+                  picker(box, "عريض", "sbs_fb_bold");
+                  TextView hint = new TextView(this);
+                  hint.setTextSize(14);
+                  hint.setPadding(0, 24, 0, 24);
+                  hint.setText("اضغط مطولا على زر لمسح اختياره. الخط يُطبَّق عند بدء كل تطبيق: أوقف التطبيق إجباريا أو أعد تشغيل الهاتف.");
+                  box.addView(hint);
+                  Button rescan = new Button(this);
+                  rescan.setText("إعادة فحص تطبيقات الخطوط");
+                  rescan.setOnClickListener(b -> {
+                      scanned = null;
+                      Toast.makeText(this, "سيُعاد الفحص عند اختيار الخط", Toast.LENGTH_SHORT).show();
+                  });
+                  box.addView(rescan);
+                  Button restart = new Button(this);
+                  restart.setText("إعادة تشغيل واجهة النظام (SystemUI)");
+                  restart.setOnClickListener(b -> run("pkill -f 'com.android.system[u]i'", false));
+                  box.addView(restart);
+              }
+
+              private void section(LinearLayout box, String title) {
+                  TextView t = new TextView(this);
+                  t.setTextSize(16);
+                  t.setPadding(0, 32, 0, 8);
+                  t.setText(title);
+                  box.addView(t);
+              }
+
+              private static String label(String spec) {
+                  if (spec == null || spec.equals("none") || spec.indexOf('|') < 0) return "غير محدد";
+                  String entry = spec.substring(spec.indexOf('|') + 1);
+                  return entry.substring(entry.lastIndexOf('/') + 1);
+              }
+
+              private void picker(LinearLayout box, String title, String key) {
+                  Button btn = new Button(this);
+                  btn.setAllCaps(false);
+                  btn.setText(title + ": " + label(Settings.Global.getString(getContentResolver(), key)));
+                  btn.setOnClickListener(v -> choose(key, title, btn));
+                  btn.setOnLongClickListener(v -> {
+                      saveStr(key, "none");
+                      btn.setText(title + ": " + label(null));
+                      return true;
+                  });
+                  box.addView(btn);
+              }
+
+              private void choose(String key, String title, Button btn) {
+                  if (scanned != null) {
+                      showApps(key, title, btn);
+                      return;
+                  }
+                  Toast.makeText(this, "جارٍ البحث عن الخطوط في التطبيقات...", Toast.LENGTH_SHORT).show();
+                  new Thread(() -> {
+                      List<FontApk> list = scan();
+                      runOnUiThread(() -> {
+                          scanned = list;
+                          showApps(key, title, btn);
+                      });
+                  }).start();
+              }
+
+              // lists installed apps that contain .ttf/.otf files (font APKs first)
+              private List<FontApk> scan() {
+                  List<FontApk> out = new ArrayList<>();
+                  PackageManager pm = getPackageManager();
+                  for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
+                      if (ai.sourceDir == null || ai.packageName.equals(getPackageName())) continue;
+                      try (ZipFile zip = new ZipFile(ai.sourceDir)) {
+                          FontApk f = null;
+                          Enumeration<? extends ZipEntry> en = zip.entries();
+                          while (en.hasMoreElements()) {
+                              String n = en.nextElement().getName();
+                              String l = n.toLowerCase();
+                              if ((l.endsWith(".ttf") || l.endsWith(".otf")) && n.indexOf('\'') < 0 && n.indexOf('|') < 0) {
+                                  if (f == null) {
+                                      f = new FontApk();
+                                      f.label = String.valueOf(pm.getApplicationLabel(ai));
+                                      f.pkg = ai.packageName;
+                                      f.path = ai.sourceDir;
+                                  }
+                                  f.files.add(n);
+                              }
+                          }
+                          if (f != null) out.add(f);
+                      } catch (Exception ignored) { }
+                  }
+                  Collections.sort(out, (a, c) -> {
+                      int x = a.fontish() ? 0 : 1, y = c.fontish() ? 0 : 1;
+                      return x != y ? x - y : a.label.compareToIgnoreCase(c.label);
+                  });
+                  return out;
+              }
+
+              private void showApps(String key, String title, Button btn) {
+                  if (scanned.isEmpty()) {
+                      scanned = null;
+                      Toast.makeText(this, "لم أجد تطبيق خط. ثبّت APK الخط ثم أعد المحاولة", Toast.LENGTH_LONG).show();
+                      return;
+                  }
+                  String[] names = new String[scanned.size()];
+                  for (int i = 0; i < names.length; i++) names[i] = scanned.get(i).label + " (" + scanned.get(i).files.size() + ")";
+                  new AlertDialog.Builder(this)
+                          .setTitle(title + ": اختر تطبيق الخط")
+                          .setItems(names, (d, i) -> showFiles(key, title, btn, scanned.get(i)))
+                          .setNegativeButton("إلغاء", null)
+                          .show();
+              }
+
+              private void showFiles(String key, String title, Button btn, FontApk f) {
+                  String[] names = f.files.toArray(new String[0]);
+                  new AlertDialog.Builder(this)
+                          .setTitle(f.label)
+                          .setItems(names, (d, i) -> {
+                              String spec = f.path + "|" + f.files.get(i);
+                              saveStr(key, spec);
+                              btn.setText(title + ": " + label(spec));
+                          })
+                          .setNegativeButton("إلغاء", null)
+                          .show();
               }
           }
           EOF_F
