@@ -1,0 +1,203 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Create project
+        run: |
+          cat > 'settings.gradle' <<'EOF_F'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral(); maven { url 'https://api.xposed.info/' } } }
+          include ':app'
+          EOF_F
+          cat > 'build.gradle' <<'EOF_F'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF_F
+          mkdir -p 'app'
+          cat > 'app/build.gradle' <<'EOF_F'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.my.barspacing'
+              compileSdk 34
+              defaultConfig { applicationId 'com.my.barspacing'; minSdk 31; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          dependencies { compileOnly 'de.robv.android.xposed:api:82' }
+          EOF_F
+          mkdir -p 'app/src/main'
+          cat > 'app/src/main/AndroidManifest.xml' <<'EOF_F'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Bar Spacing" android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <meta-data android:name="xposedmodule" android:value="true" />
+                  <meta-data android:name="xposeddescription" android:value="Move the left and right status bar groups" />
+                  <meta-data android:name="xposedminversion" android:value="82" />
+                  <meta-data android:name="xposedscope" android:resource="@array/scope" />
+              </application>
+          </manifest>
+          EOF_F
+          mkdir -p 'app/src/main/res/values'
+          cat > 'app/src/main/res/values/arrays.xml' <<'EOF_F'
+          <resources><string-array name="scope"><item>com.android.systemui</item></string-array></resources>
+          EOF_F
+          mkdir -p 'app/src/main/assets'
+          cat > 'app/src/main/assets/xposed_init' <<'EOF_F'
+          com.my.barspacing.Hook
+          EOF_F
+          mkdir -p 'app/src/main/java/com/my/barspacing'
+          cat > 'app/src/main/java/com/my/barspacing/Hook.java' <<'EOF_F'
+          package com.my.barspacing;
+
+          import android.content.ContentResolver;
+          import android.database.ContentObserver;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.ViewParent;
+
+          import de.robv.android.xposed.IXposedHookLoadPackage;
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+          public class Hook implements IXposedHookLoadPackage {
+              @Override
+              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam p) {
+                  if (!p.packageName.equals("com.android.systemui")) return;
+                  XposedHelpers.findAndHookMethod("com.android.systemui.statusbar.phone.PhoneStatusBarView",
+                          p.classLoader, "onAttachedToWindow", new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          watch((ViewGroup) param.thisObject);
+                      }
+                  });
+              }
+
+              private void watch(final ViewGroup bar) {
+                  final Runnable apply = () -> {
+                      move(bar, "sbs_left", 1, "status_bar_start_side_content", "status_bar_start_side_except_heads_up", "status_bar_left_side");
+                      move(bar, "sbs_right", -1, "status_bar_end_side_content", "system_icons");
+                  };
+                  ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                      @Override
+                      public void onChange(boolean selfChange) { apply.run(); }
+                  };
+                  ContentResolver cr = bar.getContext().getContentResolver();
+                  cr.registerContentObserver(Settings.Global.getUriFor("sbs_left"), false, observer);
+                  cr.registerContentObserver(Settings.Global.getUriFor("sbs_right"), false, observer);
+                  bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> apply.run());
+                  bar.post(apply);
+              }
+
+              // value > 0 means toward the center
+              private void move(ViewGroup bar, String key, int side, String... names) {
+                  for (String name : names) {
+                      int id = bar.getResources().getIdentifier(name, "id", "com.android.systemui");
+                      View v = id == 0 ? null : bar.findViewById(id);
+                      if (v == null) continue;
+                      float dp = Settings.Global.getInt(bar.getContext().getContentResolver(), key, 0);
+                      int dir = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -side : side;
+                      v.setTranslationX(dir * dp * bar.getResources().getDisplayMetrics().density);
+                      for (ViewParent q = v.getParent(); q instanceof ViewGroup; q = q.getParent()) {
+                          ((ViewGroup) q).setClipChildren(false);
+                          ((ViewGroup) q).setClipToPadding(false);
+                          if (q == bar) break;
+                      }
+                      return;
+                  }
+                  XposedBridge.log("BarSpacing: view not found for " + key);
+              }
+          }
+          EOF_F
+          mkdir -p 'app/src/main/java/com/my/barspacing'
+          cat > 'app/src/main/java/com/my/barspacing/MainActivity.java' <<'EOF_F'
+          package com.my.barspacing;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.LinearLayout;
+          import android.widget.SeekBar;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+              private static final int MIN = -40, MAX = 100;
+              private SeekBar left, right;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(48, 200, 48, 48);
+                  SeekBar both = add(box, "الجهتان معا (+ نحو المنتصف)", 0, v -> {
+                      left.setProgress(v - MIN);
+                      right.setProgress(v - MIN);
+                      save("sbs_left", v);
+                      save("sbs_right", v);
+                  });
+                  left = add(box, "اليسار: الساعة والإشعارات", read("sbs_left"), v -> save("sbs_left", v));
+                  right = add(box, "اليمين: البطارية والشبكة", read("sbs_right"), v -> save("sbs_right", v));
+                  setContentView(box);
+              }
+
+              interface Done { void set(int value); }
+
+              private int read(String key) { return Settings.Global.getInt(getContentResolver(), key, 0); }
+
+              private SeekBar add(LinearLayout box, String title, int value, Done done) {
+                  TextView label = new TextView(this);
+                  label.setTextSize(18);
+                  label.setText(title + ": " + value);
+                  SeekBar bar = new SeekBar(this);
+                  bar.setMax(MAX - MIN);
+                  bar.setProgress(value - MIN);
+                  bar.setPadding(32, 24, 32, 64);
+                  bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar s, int p, boolean user) { label.setText(title + ": " + (p + MIN)); }
+                      public void onStartTrackingTouch(SeekBar s) { }
+                      public void onStopTrackingTouch(SeekBar s) { done.set(s.getProgress() + MIN); }
+                  });
+                  box.addView(label);
+                  box.addView(bar);
+                  return bar;
+              }
+
+              private void save(String key, int value) {
+                  new Thread(() -> {
+                      try {
+                          int code = new ProcessBuilder("su", "-c", "settings put global " + key + " " + value).start().waitFor();
+                          if (code != 0) fail();
+                      } catch (Exception e) { fail(); }
+                  }).start();
+              }
+
+              private void fail() {
+                  runOnUiThread(() -> Toast.makeText(this, "امنح التطبيق صلاحية الروت", Toast.LENGTH_LONG).show());
+              }
+          }
+          EOF_F
+      - name: Build
+        run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BarSpacing
+          path: app/build/outputs/apk/debug/app-debug.apk
