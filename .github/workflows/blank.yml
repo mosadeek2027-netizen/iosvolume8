@@ -485,6 +485,94 @@ jobs:
               }
           }
           EOF_F
+          cat > 'app/src/main/java/com/fontora/app/ScopeTool.java' <<'EOF_F'
+          package com.fontora.app;
+
+          import android.database.Cursor;
+          import android.database.sqlite.SQLiteDatabase;
+          import android.database.sqlite.SQLiteStatement;
+
+          import java.io.BufferedReader;
+          import java.io.FileReader;
+          import java.util.ArrayList;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+
+          // Runs as root through app_process (not inside the app process). Adds the given packages to this
+          // module's scope in LSPosed's own database. LSPosed reads it again after a reboot.
+          public class ScopeTool {
+              private static final String DB = "/data/adb/lspd/config/modules_config.db";
+              private static final String MODULE = "com.fontora.app";
+
+              public static void main(String[] args) {
+                  try {
+                      System.out.println(run(args[0]));
+                  } catch (Throwable t) {
+                      System.out.println("ERR " + t);
+                  }
+                  System.exit(0);
+              }
+
+              private static Set<String> columns(SQLiteDatabase db, String table) {
+                  Set<String> out = new HashSet<>();
+                  Cursor c = db.rawQuery("PRAGMA table_info(" + table + ")", null);
+                  while (c.moveToNext()) out.add(c.getString(1));
+                  c.close();
+                  return out;
+              }
+
+              private static String run(String listFile) throws Exception {
+                  List<String> pkgs = new ArrayList<>();
+                  try (BufferedReader r = new BufferedReader(new FileReader(listFile))) {
+                      String line;
+                      while ((line = r.readLine()) != null) if (!line.trim().isEmpty()) pkgs.add(line.trim());
+                  }
+                  // the WAL flag keeps the database in WAL mode, as LSPosed's daemon uses it
+                  SQLiteDatabase db = SQLiteDatabase.openDatabase(DB, null,
+                          SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING);
+                  try {
+                      Set<String> modules = columns(db, "modules"), scope = columns(db, "scope");
+                      if (!scope.contains("app_pkg_name") || !scope.contains("user_id")) return "ERR scope schema " + scope;
+                      Cursor c;
+                      String sql;
+                      boolean byId = scope.contains("mid") && modules.contains("mid");
+                      if (byId) {
+                          c = db.rawQuery("SELECT mid FROM modules WHERE module_pkg_name=?", new String[]{MODULE});
+                          sql = "INSERT OR IGNORE INTO scope(mid, app_pkg_name, user_id) VALUES (?, ?, 0)";
+                      } else if (scope.contains("module_pkg_name")) {
+                          c = db.rawQuery("SELECT module_pkg_name FROM modules WHERE module_pkg_name=?", new String[]{MODULE});
+                          sql = "INSERT OR IGNORE INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES (?, ?, 0)";
+                      } else {
+                          return "ERR scope schema " + scope;
+                      }
+                      if (!c.moveToFirst()) {
+                          c.close();
+                          return "ERR the module is not registered in LSPosed yet: enable it in LSPosed once, then reopen this app";
+                      }
+                      long mid = byId ? c.getLong(0) : 0;
+                      c.close();
+                      int added = 0;
+                      db.beginTransaction();
+                      try {
+                          SQLiteStatement st = db.compileStatement(sql);
+                          for (String p : pkgs) {
+                              st.clearBindings();
+                              if (byId) st.bindLong(1, mid); else st.bindString(1, MODULE);
+                              st.bindString(2, p);
+                              if (st.executeInsert() != -1) added++;
+                          }
+                          db.setTransactionSuccessful();
+                      } finally {
+                          db.endTransaction();
+                      }
+                      return "ADDED " + added + " TOTAL " + pkgs.size();
+                  } finally {
+                      db.close();
+                  }
+              }
+          }
+          EOF_F
           cat > 'app/src/main/java/com/fontora/app/MainActivity.java' <<'EOF_F'
           package com.fontora.app;
 
@@ -502,6 +590,10 @@ jobs:
           import android.widget.TextView;
           import android.widget.Toast;
 
+          import java.io.BufferedReader;
+          import java.io.File;
+          import java.io.FileWriter;
+          import java.io.InputStreamReader;
           import java.util.ArrayList;
           import java.util.Collections;
           import java.util.Enumeration;
@@ -593,6 +685,44 @@ jobs:
                   ScrollView scroll = new ScrollView(this);
                   scroll.addView(box);
                   setContentView(scroll);
+                  autoScope();
+              }
+
+              // adds every system app (launchable or not) to this module's LSPosed scope, using root.
+              // LSPosed picks the change up after a reboot.
+              private void autoScope() {
+                  new Thread(() -> {
+                      try {
+                          File list = new File(getCacheDir(), "fx_system_pkgs.txt");
+                          try (FileWriter w = new FileWriter(list)) {
+                              for (ApplicationInfo ai : getPackageManager().getInstalledApplications(0)) {
+                                  boolean system = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
+                                  if (system && !ai.packageName.equals(getPackageName())) w.write(ai.packageName + "\n");
+                              }
+                          }
+                          list.setReadable(true, false);
+                          String cmd = "CLASSPATH=" + getApplicationInfo().sourceDir
+                                  + " app_process /system/bin com.fontora.app.ScopeTool " + list.getAbsolutePath();
+                          Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+                          String result = "";
+                          try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                              String line;
+                              while ((line = r.readLine()) != null) {
+                                  if (line.startsWith("ADDED") || line.startsWith("ERR")) result = line;
+                              }
+                          }
+                          p.waitFor();
+                          final String res = result;
+                          if (res.startsWith("ADDED")) {
+                              int added = Integer.parseInt(res.split(" ")[1]);
+                              if (added > 0) {
+                                  runOnUiThread(() -> Toast.makeText(this, "أُضيف " + added + " من تطبيقات النظام إلى نطاق LSPosed. أعد تشغيل الهاتف لتفعيلها", Toast.LENGTH_LONG).show());
+                              }
+                          } else {
+                              runOnUiThread(() -> Toast.makeText(this, "تعذر تحديد نطاق LSPosed تلقائيا: " + (res.isEmpty() ? "لا توجد صلاحية روت" : res), Toast.LENGTH_LONG).show());
+                          }
+                      } catch (Exception ignored) { }
+                  }).start();
               }
 
               private int read(String key, int def) { return Settings.Global.getInt(getContentResolver(), key, def); }
