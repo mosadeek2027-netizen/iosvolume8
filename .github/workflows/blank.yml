@@ -29,7 +29,7 @@ jobs:
           android {
               namespace 'com.my.barspacing'
               compileSdk 34
-              defaultConfig { applicationId 'com.my.barspacing'; minSdk 31; targetSdk 34; versionCode 2; versionName '2.0' }
+              defaultConfig { applicationId 'com.my.barspacing'; minSdk 31; targetSdk 34; versionCode 3; versionName '3.0' }
           }
           dependencies { compileOnly 'de.robv.android.xposed:api:82' }
           EOF_F
@@ -93,10 +93,20 @@ jobs:
 
               private void watch(final ViewGroup bar) {
                   final ContentResolver cr = bar.getContext().getContentResolver();
-                  final String[] keys = {"sbs_left", "sbs_right", "sbs_left_scale", "sbs_right_scale"};
-                  final int[] val = new int[4];
+                  final String[] keys = {"sbs_left", "sbs_right", "sbs_left_scale", "sbs_right_scale",
+                          "sbs_notch", "sbs_notch_w", "sbs_notch_h", "sbs_notch_r", "sbs_notch_x"};
+                  final int[] def = {0, 0, 100, 100, 0, 162, 33, 22, 0};
+                  final int[] val = new int[keys.length];
+                  View old = bar.findViewWithTag("sbs_notch");
+                  if (old != null) bar.removeView(old);
+                  final NotchView notch = new NotchView(bar, val);
+                  notch.setTag("sbs_notch");
+                  bar.addView(notch, new ViewGroup.LayoutParams(-1, -1));
+                  bar.setClipChildren(false);
+                  bar.setClipToPadding(false);
                   final Runnable read = () -> {
-                      for (int i = 0; i < 4; i++) val[i] = Settings.Global.getInt(cr, keys[i], i < 2 ? 0 : 100);
+                      for (int i = 0; i < keys.length; i++) val[i] = Settings.Global.getInt(cr, keys[i], def[i]);
+                      notch.invalidate();
                       bar.invalidate();
                   };
                   ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
@@ -138,12 +148,63 @@ jobs:
           }
           EOF_F
           mkdir -p 'app/src/main/java/com/my/barspacing'
+          cat > 'app/src/main/java/com/my/barspacing/NotchView.java' <<'EOF_F'
+          package com.my.barspacing;
+
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.view.View;
+          import android.view.ViewGroup;
+
+          // sizes are in iPhone 13 Pro Max points (screen width 428), scaled to this screen
+          class NotchView extends View {
+              private final ViewGroup bar;
+              private final int[] val;
+              private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+              NotchView(ViewGroup bar, int[] val) {
+                  super(bar.getContext());
+                  this.bar = bar;
+                  this.val = val;
+                  paint.setColor(0xFF000000);
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  int width = bar.getWidth();
+                  int screenH = getResources().getDisplayMetrics().heightPixels;
+                  if (val[4] == 0 || width > screenH) return; // off, or landscape
+                  float u = width / 428f;
+                  float w = val[5] * u, h = val[6] * u;
+                  float e = Math.min(6 * u, h / 3);
+                  float r = Math.min(val[7] * u, Math.min(h - e, w / 2));
+                  c.save();
+                  c.translate((width - w) / 2 + val[8] * u - getLeft(), -getTop());
+                  Path p = new Path();
+                  p.moveTo(-e, 0);
+                  p.quadTo(0, 0, 0, e);
+                  p.lineTo(0, h - r);
+                  p.quadTo(0, h, r, h);
+                  p.lineTo(w - r, h);
+                  p.quadTo(w, h, w, h - r);
+                  p.lineTo(w, e);
+                  p.quadTo(w, 0, w + e, 0);
+                  p.close();
+                  c.drawPath(p, paint);
+                  c.restore();
+              }
+          }
+          EOF_F
+          mkdir -p 'app/src/main/java/com/my/barspacing'
           cat > 'app/src/main/java/com/my/barspacing/MainActivity.java' <<'EOF_F'
           package com.my.barspacing;
 
           import android.app.Activity;
           import android.os.Bundle;
           import android.widget.ScrollView;
+          import android.widget.Switch;
+          import android.widget.Button;
           import android.provider.Settings;
           import android.widget.LinearLayout;
           import android.widget.SeekBar;
@@ -170,6 +231,30 @@ jobs:
                   right = add(box, "اليمين: البطارية والشبكة", read("sbs_right", 0), MIN, MAX, v -> save("sbs_right", v));
                   add(box, "حجم اليسار %", read("sbs_left_scale", 100), 70, 150, v -> save("sbs_left_scale", v));
                   add(box, "حجم اليمين %", read("sbs_right_scale", 100), 70, 150, v -> save("sbs_right_scale", v));
+                  Switch on = new Switch(this);
+                  on.setText("النوتش (iPhone 13 Pro Max)");
+                  on.setTextSize(18);
+                  on.setPadding(0, 32, 0, 48);
+                  on.setChecked(read("sbs_notch", 0) == 1);
+                  on.setOnCheckedChangeListener((b, checked) -> save("sbs_notch", checked ? 1 : 0));
+                  box.addView(on);
+                  String[] keys = {"sbs_notch_w", "sbs_notch_h", "sbs_notch_r", "sbs_notch_x"};
+                  String[] names = {"عرض النوتش", "طول النوتش", "استدارة الزوايا السفلية", "موضع النوتش يمين ويسار"};
+                  int[] def = {162, 33, 22, 0}, min = {80, 15, 0, -80}, max = {280, 60, 30, 80};
+                  SeekBar[] bars = new SeekBar[4];
+                  for (int i = 0; i < 4; i++) {
+                      String key = keys[i];
+                      bars[i] = add(box, names[i], read(key, def[i]), min[i], max[i], v -> save(key, v));
+                  }
+                  Button reset = new Button(this);
+                  reset.setText("استعادة مقاس الآيفون");
+                  reset.setOnClickListener(b -> {
+                      for (int i = 0; i < 4; i++) {
+                          bars[i].setProgress(def[i] - min[i]);
+                          save(keys[i], def[i]);
+                      }
+                  });
+                  box.addView(reset);
                   ScrollView scroll = new ScrollView(this);
                   scroll.addView(box);
                   setContentView(scroll);
