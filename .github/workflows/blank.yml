@@ -182,7 +182,8 @@ jobs:
           import de.robv.android.xposed.XposedHelpers;
           import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-          // Group A: system apps + the chat apps in FORCE_A.  Group B: everything else (user apps, Google, Chrome).
+          // Group A (section 2): every system app (incl. Samsung keyboard) + the apps in FORCE_A.
+          // Group B (section 1, the main font): Google, Chrome and EVERY other app, including apps installed later.
           // Three layers are applied so Samsung's own font code cannot undo the change:
           //   1) Typeface statics / system font map / default typeface
           //   2) Typeface.create / defaultFromStyle hooks
@@ -190,7 +191,7 @@ jobs:
           final class FontHook {
               private static final Set<String> FORCE_A = new HashSet<>(Arrays.asList(
                       "com.instagram.android", "com.whatsapp", "com.whatsapp.w4b",
-                      "org.telegram.messenger", "org.telegram.messenger.web", "com.openai.chatgpt"));
+                      "org.telegram.messenger", "org.telegram.messenger.web"));
               // Samsung ships these as system apps, but they belong to group B
               private static final Set<String> FORCE_B = new HashSet<>(Arrays.asList(
                       "com.android.chrome", "com.google.android.googlequicksearchbox"));
@@ -547,12 +548,12 @@ jobs:
                   med.setOnCheckedChangeListener((b, checked) -> save(Keys.MED, checked ? 1 : 0));
                   box.addView(med);
 
-                  section(box, "القسم 1: النظام والإعدادات وتطبيقات النظام + انستغرام وواتساب وتيليجرام وChatGPT");
-                  picker(box, "عادي", Keys.A_REG);
-                  picker(box, "عريض", Keys.A_BOLD);
-                  section(box, "القسم 2: جوجل وكروم وباقي التطبيقات المثبتة");
+                  section(box, "القسم 1 (الخط الأساسي): تطبيق جوجل وكروم + كل تطبيق آخر مثبت أو غير مذكور");
                   picker(box, "عادي", Keys.B_REG);
                   picker(box, "عريض", Keys.B_BOLD);
+                  section(box, "القسم 2: النظام وكل تطبيقاته + كيبورد سامسونج + انستغرام وواتساب وتيليجرام");
+                  picker(box, "عادي", Keys.A_REG);
+                  picker(box, "عريض", Keys.A_BOLD);
 
                   section(box, "معاينة آخر خط تم اختياره");
                   preview = new TextView(this);
@@ -564,7 +565,7 @@ jobs:
                   TextView hint = new TextView(this);
                   hint.setTextSize(14);
                   hint.setPadding(0, 24, 0, 24);
-                  hint.setText("اضغط مطولا على زر لمسح اختياره. الخط يُطبَّق عند بدء كل تطبيق: أوقف التطبيق إجباريا أو أعد تشغيل الهاتف. تأكد أيضا من تفعيل التطبيق في LSPosed وتحديد كل تطبيق تريد تغيير خطه.");
+                  hint.setText("اضغط مطولا على زر لمسح اختياره. الخط يُطبَّق عند بدء كل تطبيق: أوقف التطبيق إجباريا أو أعد تشغيل الهاتف. مهم: LSPosed لا يطبّق الوحدة إلا على التطبيقات المحددة في نطاقها، فحدد كل التطبيقات وفعّل خيار الإضافة التلقائية للتطبيقات الجديدة.");
                   box.addView(hint);
 
                   Button rescan = new Button(this);
