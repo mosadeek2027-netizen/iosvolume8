@@ -29,7 +29,7 @@ jobs:
           android {
               namespace 'com.my.barspacing'
               compileSdk 34
-              defaultConfig { applicationId 'com.my.barspacing'; minSdk 31; targetSdk 34; versionCode 1; versionName '1.0' }
+              defaultConfig { applicationId 'com.my.barspacing'; minSdk 31; targetSdk 34; versionCode 2; versionName '2.0' }
           }
           dependencies { compileOnly 'de.robv.android.xposed:api:82' }
           EOF_F
@@ -70,6 +70,7 @@ jobs:
           import android.view.View;
           import android.view.ViewGroup;
           import android.view.ViewParent;
+          import android.view.ViewTreeObserver;
 
           import de.robv.android.xposed.IXposedHookLoadPackage;
           import de.robv.android.xposed.XC_MethodHook;
@@ -91,29 +92,39 @@ jobs:
               }
 
               private void watch(final ViewGroup bar) {
-                  final Runnable apply = () -> {
-                      move(bar, "sbs_left", 1, "status_bar_start_side_content", "status_bar_start_side_except_heads_up", "status_bar_left_side");
-                      move(bar, "sbs_right", -1, "status_bar_end_side_content", "system_icons");
+                  final ContentResolver cr = bar.getContext().getContentResolver();
+                  final String[] keys = {"sbs_left", "sbs_right", "sbs_left_scale", "sbs_right_scale"};
+                  final int[] val = new int[4];
+                  final Runnable read = () -> {
+                      for (int i = 0; i < 4; i++) val[i] = Settings.Global.getInt(cr, keys[i], i < 2 ? 0 : 100);
+                      bar.invalidate();
                   };
                   ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
                       @Override
-                      public void onChange(boolean selfChange) { apply.run(); }
+                      public void onChange(boolean selfChange) { read.run(); }
                   };
-                  ContentResolver cr = bar.getContext().getContentResolver();
-                  cr.registerContentObserver(Settings.Global.getUriFor("sbs_left"), false, observer);
-                  cr.registerContentObserver(Settings.Global.getUriFor("sbs_right"), false, observer);
-                  bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> apply.run());
-                  bar.post(apply);
+                  for (String key : keys) cr.registerContentObserver(Settings.Global.getUriFor(key), false, observer);
+                  read.run();
+                  // re-applied before each draw: the group width changes as icons come and go
+                  bar.getViewTreeObserver().addOnPreDrawListener(() -> {
+                      move(bar, val[0], val[2], 1, "status_bar_start_side_content", "status_bar_start_side_except_heads_up", "status_bar_left_side");
+                      move(bar, val[1], val[3], -1, "status_bar_end_side_content", "system_icons");
+                      return true;
+                  });
               }
 
               // value > 0 means toward the center
-              private void move(ViewGroup bar, String key, int side, String... names) {
+              private void move(ViewGroup bar, int dp, int scale, int side, String... names) {
                   for (String name : names) {
                       int id = bar.getResources().getIdentifier(name, "id", "com.android.systemui");
                       View v = id == 0 ? null : bar.findViewById(id);
                       if (v == null) continue;
-                      float dp = Settings.Global.getInt(bar.getContext().getContentResolver(), key, 0);
                       int dir = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -side : side;
+                      // grow from the outer edge toward the center; spacing scales with the icons
+                      v.setPivotX(dir > 0 ? 0 : v.getWidth());
+                      v.setPivotY(v.getHeight() / 2f);
+                      v.setScaleX(scale / 100f);
+                      v.setScaleY(scale / 100f);
                       v.setTranslationX(dir * dp * bar.getResources().getDisplayMetrics().density);
                       for (ViewParent q = v.getParent(); q instanceof ViewGroup; q = q.getParent()) {
                           ((ViewGroup) q).setClipChildren(false);
@@ -122,7 +133,7 @@ jobs:
                       }
                       return;
                   }
-                  XposedBridge.log("BarSpacing: view not found for " + key);
+                  XposedBridge.log("BarSpacing: view not found: " + names[0]);
               }
           }
           EOF_F
@@ -132,6 +143,7 @@ jobs:
 
           import android.app.Activity;
           import android.os.Bundle;
+          import android.widget.ScrollView;
           import android.provider.Settings;
           import android.widget.LinearLayout;
           import android.widget.SeekBar;
@@ -148,33 +160,37 @@ jobs:
                   LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
                   box.setPadding(48, 200, 48, 48);
-                  SeekBar both = add(box, "الجهتان معا (+ نحو المنتصف)", 0, v -> {
+                  SeekBar both = add(box, "الجهتان معا (+ نحو المنتصف)", 0, MIN, MAX, v -> {
                       left.setProgress(v - MIN);
                       right.setProgress(v - MIN);
                       save("sbs_left", v);
                       save("sbs_right", v);
                   });
-                  left = add(box, "اليسار: الساعة والإشعارات", read("sbs_left"), v -> save("sbs_left", v));
-                  right = add(box, "اليمين: البطارية والشبكة", read("sbs_right"), v -> save("sbs_right", v));
-                  setContentView(box);
+                  left = add(box, "اليسار: الساعة والإشعارات", read("sbs_left", 0), MIN, MAX, v -> save("sbs_left", v));
+                  right = add(box, "اليمين: البطارية والشبكة", read("sbs_right", 0), MIN, MAX, v -> save("sbs_right", v));
+                  add(box, "حجم اليسار %", read("sbs_left_scale", 100), 70, 150, v -> save("sbs_left_scale", v));
+                  add(box, "حجم اليمين %", read("sbs_right_scale", 100), 70, 150, v -> save("sbs_right_scale", v));
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(box);
+                  setContentView(scroll);
               }
 
               interface Done { void set(int value); }
 
-              private int read(String key) { return Settings.Global.getInt(getContentResolver(), key, 0); }
+              private int read(String key, int def) { return Settings.Global.getInt(getContentResolver(), key, def); }
 
-              private SeekBar add(LinearLayout box, String title, int value, Done done) {
+              private SeekBar add(LinearLayout box, String title, int value, int min, int max, Done done) {
                   TextView label = new TextView(this);
                   label.setTextSize(18);
                   label.setText(title + ": " + value);
                   SeekBar bar = new SeekBar(this);
-                  bar.setMax(MAX - MIN);
-                  bar.setProgress(value - MIN);
+                  bar.setMax(max - min);
+                  bar.setProgress(value - min);
                   bar.setPadding(32, 24, 32, 64);
                   bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                      public void onProgressChanged(SeekBar s, int p, boolean user) { label.setText(title + ": " + (p + MIN)); }
+                      public void onProgressChanged(SeekBar s, int p, boolean user) { label.setText(title + ": " + (p + min)); }
                       public void onStartTrackingTouch(SeekBar s) { }
-                      public void onStopTrackingTouch(SeekBar s) { done.set(s.getProgress() + MIN); }
+                      public void onStopTrackingTouch(SeekBar s) { done.set(s.getProgress() + min); }
                   });
                   box.addView(label);
                   box.addView(bar);
