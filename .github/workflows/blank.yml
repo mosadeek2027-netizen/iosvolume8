@@ -29,7 +29,7 @@ jobs:
           android {
               namespace 'com.fontora.app'
               compileSdk 34
-              defaultConfig { applicationId 'com.fontora.app'; minSdk 31; targetSdk 34; versionCode 4; versionName '3.1' }
+              defaultConfig { applicationId 'com.fontora.app'; minSdk 31; targetSdk 34; versionCode 5; versionName '3.2' }
           }
           dependencies { compileOnly 'de.robv.android.xposed:api:82' }
           EOF_F
@@ -67,6 +67,8 @@ jobs:
           final class Keys {
               static final String ON = "fx_on";
               static final String REG = "fx_reg", BOLD = "fx_bold";
+              // how the font file is turned into a Typeface (1 to 4), see FontFile
+              static final String MODE = "fx_mode";
 
               // the only apps the font is meant for: {package, display name}
               static final String[][] APPS = {
@@ -219,6 +221,8 @@ jobs:
           // settings screen can use it too (for the preview).
           final class FontFile {
               static String error = "";
+              // 1 createFromFile, 2 Typeface.Builder(File), 3 Font/FontFamily + CustomFallbackBuilder, 4 Typeface.Builder(FileDescriptor)
+              static int mode = 1;
 
               private FontFile() { }
 
@@ -255,7 +259,20 @@ jobs:
                               }
                           }
                       }
-                      Typeface tf = Typeface.createFromFile(out);
+                      Typeface tf;
+                      if (mode == 2) {
+                          tf = new Typeface.Builder(out).build();
+                      } else if (mode == 3) {
+                          android.graphics.fonts.Font font = new android.graphics.fonts.Font.Builder(out).build();
+                          android.graphics.fonts.FontFamily fam = new android.graphics.fonts.FontFamily.Builder(font).build();
+                          tf = new Typeface.CustomFallbackBuilder(fam).setSystemFallback("sans-serif").build();
+                      } else if (mode == 4) {
+                          try (java.io.FileInputStream fin = new java.io.FileInputStream(out)) {
+                              tf = new Typeface.Builder(fin.getFD()).build();
+                          }
+                      } else {
+                          tf = Typeface.createFromFile(out);
+                      }
                       // createFromFile silently hands back the default font when the file is not a valid font
                       if (tf == null || tf == Typeface.DEFAULT) {
                           out.delete();
@@ -339,6 +356,7 @@ jobs:
               private static Typeface loadSetting(ContentResolver cr, File dir, String pkg, String key) {
                   String spec = Settings.Global.getString(cr, key);
                   if (spec == null || spec.equals("none")) return null;
+                  FontFile.mode = Settings.Global.getInt(cr, Keys.MODE, 1);
                   Typeface t = FontFile.load(dir, spec);
                   if (t == null) XposedBridge.log("Fontora: " + pkg + " cannot load " + key + ": " + FontFile.error);
                   return t;
@@ -387,7 +405,7 @@ jobs:
                   XposedBridge.log("Fontora: applied in " + pkg + " (system fonts seen: " + sys.size()
                           + ", default now: " + Typeface.DEFAULT + ")");
                   toast(app, "1) طُبّق في " + pkg + " | خطوط نظام ملتقطة: " + sys.size()
-                          + " | الافتراضي صار خطي: " + (Typeface.DEFAULT == reg));
+                          + " | الافتراضي صار خطي: " + (Typeface.DEFAULT == reg) + " | طريقة التحميل: " + FontFile.mode);
               }
 
               // ---------- helpers ----------
@@ -841,7 +859,7 @@ jobs:
                   TextView head = new TextView(this);
                   head.setTextSize(24);
                   head.setPadding(0, 0, 0, 16);
-                  head.setText("Fontora 3.1");
+                  head.setText("Fontora 3.2");
                   box.addView(head);
 
                   Switch on = new Switch(this);
@@ -861,6 +879,17 @@ jobs:
                   section(box, "الخطوط");
                   picker(box, "الخط العادي (100 - 500)", Keys.REG);
                   picker(box, "الخط السميك (600 - 900)", Keys.BOLD);
+
+                  final int[] cur = {read(Keys.MODE, 1)};
+                  Button modeBtn = new Button(this);
+                  modeBtn.setAllCaps(false);
+                  modeBtn.setText("طريقة تحميل الخط: " + cur[0] + " (اضغط للتبديل بين 1 و4)");
+                  modeBtn.setOnClickListener(v -> {
+                      cur[0] = cur[0] % 4 + 1;
+                      save(Keys.MODE, cur[0]);
+                      modeBtn.setText("طريقة تحميل الخط: " + cur[0] + " (اضغط للتبديل بين 1 و4)");
+                  });
+                  box.addView(modeBtn);
 
                   section(box, "معاينة آخر خط تم اختياره");
                   preview = new TextView(this);
@@ -1099,6 +1128,7 @@ jobs:
               // loads the chosen font here too: proves the file is a valid font before it is used in other apps
               private void showPreview(String spec) {
                   new Thread(() -> {
+                      FontFile.mode = read(Keys.MODE, 1);
                       Typeface tf = FontFile.load(getCacheDir(), spec);
                       String err = FontFile.error;
                       runOnUiThread(() -> {
