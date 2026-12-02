@@ -227,11 +227,17 @@ jobs:
 
               private static void run(Application app, String pkg) {
                   ContentResolver cr = app.getContentResolver();
-                  if (Settings.Global.getInt(cr, Keys.ON, 0) != 1) return;
+                  if (Settings.Global.getInt(cr, Keys.ON, 0) != 1) {
+                      XposedBridge.log("Fontora: " + pkg + " switch is OFF (fx_on != 1)");
+                      return;
+                  }
                   File dir = app.getCacheDir();
                   Typeface r = loadSetting(cr, dir, pkg, Keys.REG);
                   Typeface b = loadSetting(cr, dir, pkg, Keys.BOLD);
-                  if (r == null && b == null) return;
+                  if (r == null && b == null) {
+                      XposedBridge.log("Fontora: " + pkg + " no font could be loaded");
+                      return;
+                  }
                   if (r == null) r = Typeface.DEFAULT;
                   if (b == null) b = (r == Typeface.DEFAULT) ? Typeface.DEFAULT_BOLD : Typeface.create(r, Typeface.BOLD);
                   reg = r;
@@ -240,9 +246,12 @@ jobs:
                   boldItalic = Typeface.create(b, Typeface.ITALIC);
                   collectSystem();
                   applyStatics();
+                  hookLoaders();
                   hookCreate();
                   hookViews();
-                  XposedBridge.log("Fontora: applied in " + pkg);
+                  hookEnforce();
+                  XposedBridge.log("Fontora: applied in " + pkg + " (system fonts seen: " + sys.size()
+                          + ", default now: " + Typeface.DEFAULT + ")");
               }
 
               // ---------- helpers ----------
@@ -369,21 +378,76 @@ jobs:
                   }
               }
 
-              // returns our typeface when tf is null / a system font / ours, otherwise null (leave it alone: icon fonts, app fonts)
+              // Fonts the app loaded itself from a file/asset whose name looks like an icon/symbol font: never replaced
+              private static final Map<Typeface, Boolean> keep = new IdentityHashMap<>();
+
+              private static boolean heavyOf(Typeface tf) {
+                  if (tf == null) return false;
+                  if (isOurs(tf)) return tf == bold || tf == boldItalic;
+                  Typeface m = sys.get(tf);
+                  if (m != null) return m == bold || m == boldItalic;
+                  return tf.isBold() || tf.getWeight() >= threshold();
+              }
+
+              private static boolean italicOf(Typeface tf) {
+                  if (tf == null) return false;
+                  if (isOurs(tf)) return tf == regItalic || tf == boldItalic;
+                  Typeface m = sys.get(tf);
+                  if (m != null) return m == regItalic || m == boldItalic;
+                  return tf.isItalic();
+              }
+
+              // Every font used inside these few apps is replaced (system fonts AND fonts embedded in the app such as
+              // Google Sans), except icon/symbol fonts. Weight and italic of the original decide regular or bold.
               private static Typeface remap(Typeface tf, int style) {
-                  if (tf != null && !isOurs(tf) && !sys.containsKey(tf)) return null;
-                  Typeface base = tf == null ? null : (sys.containsKey(tf) ? sys.get(tf) : tf);
-                  boolean heavy = (style & Typeface.BOLD) != 0 || base == bold || base == boldItalic;
-                  boolean italic = (style & Typeface.ITALIC) != 0 || base == regItalic || base == boldItalic;
+                  if (tf != null && keep.containsKey(tf)) return null;
+                  boolean heavy = (style & Typeface.BOLD) != 0 || heavyOf(tf);
+                  boolean italic = (style & Typeface.ITALIC) != 0 || italicOf(tf);
                   return target(heavy, italic);
               }
 
               private static Typeface remapWeight(Typeface tf, int weight, boolean italicArg) {
-                  if (tf != null && !isOurs(tf) && !sys.containsKey(tf)) return null;
-                  Typeface base = tf == null ? null : (sys.containsKey(tf) ? sys.get(tf) : tf);
-                  boolean heavy = weight >= threshold() || base == bold || base == boldItalic;
-                  boolean italic = italicArg || base == regItalic || base == boldItalic;
+                  if (tf != null && keep.containsKey(tf)) return null;
+                  boolean heavy = weight >= threshold() || heavyOf(tf);
+                  boolean italic = italicArg || italicOf(tf);
                   return target(heavy, italic);
+              }
+
+              private static boolean iconName(String n) {
+                  if (n == null) return false;
+                  n = n.toLowerCase(Locale.ROOT);
+                  return n.contains("icon") || n.contains("symbol") || n.contains("glyph") || n.contains("awesome")
+                          || n.contains("emoji") || n.contains("material") || n.contains("dingbat");
+              }
+
+              // ---------- remember icon fonts loaded by the app ----------
+              private static void hookLoaders() {
+                  XC_MethodHook mark = new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          try {
+                              Object r = param.getResult();
+                              if (!(r instanceof Typeface)) return;
+                              Object a = param.args[param.args.length - 1];
+                              if (iconName(String.valueOf(a))) keep.put((Typeface) r, Boolean.TRUE);
+                          } catch (Throwable ignored) { }
+                      }
+                  };
+                  try {
+                      XposedHelpers.findAndHookMethod(Typeface.class, "createFromAsset", android.content.res.AssetManager.class, String.class, mark);
+                  } catch (Throwable t) {
+                      XposedBridge.log("Fontora hook createFromAsset: " + t);
+                  }
+                  try {
+                      XposedHelpers.findAndHookMethod(Typeface.class, "createFromFile", String.class, mark);
+                  } catch (Throwable t) {
+                      XposedBridge.log("Fontora hook createFromFile(String): " + t);
+                  }
+                  try {
+                      XposedHelpers.findAndHookMethod(Typeface.class, "createFromFile", File.class, mark);
+                  } catch (Throwable t) {
+                      XposedBridge.log("Fontora hook createFromFile(File): " + t);
+                  }
               }
 
               // ---------- layer 2: Typeface factory methods ----------
@@ -445,6 +509,48 @@ jobs:
                   }
               }
 
+              // ---------- layer 4: enforcement, for custom system fonts (Samsung flip fonts) ----------
+              // A custom system font is applied by Samsung's code at its own moments (after Application.attach, when an
+              // activity starts, even while a view is measured), and it can overwrite what we set. So we re-apply our
+              // statics whenever an activity starts, and every TextView is checked right before it is measured.
+              private static void reassert() {
+                  try {
+                      if (Typeface.DEFAULT != reg) {
+                          collectSystem();
+                          applyStatics();
+                      }
+                  } catch (Throwable ignored) { }
+              }
+
+              private static void hookEnforce() {
+                  try {
+                      XposedHelpers.findAndHookMethod(android.app.Activity.class, "onCreate", android.os.Bundle.class, new XC_MethodHook() {
+                          @Override
+                          protected void beforeHookedMethod(MethodHookParam param) {
+                              reassert();
+                          }
+                      });
+                  } catch (Throwable t) {
+                      XposedBridge.log("Fontora hook Activity.onCreate: " + t);
+                  }
+                  try {
+                      XposedHelpers.findAndHookMethod(TextView.class, "onMeasure", int.class, int.class, new XC_MethodHook() {
+                          @Override
+                          protected void beforeHookedMethod(MethodHookParam param) {
+                              try {
+                                  TextView tv = (TextView) param.thisObject;
+                                  Typeface cur = tv.getTypeface();
+                                  if (cur != null && isOurs(cur)) return;
+                                  Typeface m = remap(cur, 0);
+                                  if (m != null && m != cur) tv.setTypeface(m);
+                              } catch (Throwable ignored) { }
+                          }
+                      });
+                  } catch (Throwable t) {
+                      XposedBridge.log("Fontora hook TextView.onMeasure: " + t);
+                  }
+              }
+
               // ---------- layer 3: views and paints ----------
               private static void hookViews() {
                   try {
@@ -481,7 +587,9 @@ jobs:
                           @Override
                           protected void beforeHookedMethod(MethodHookParam param) {
                               try {
-                                  Typeface m = sys.get((Typeface) param.args[0]);
+                                  Typeface t = (Typeface) param.args[0];
+                                  if (t == null || isOurs(t)) return;
+                                  Typeface m = remap(t, 0);
                                   if (m != null) param.args[0] = m;
                               } catch (Throwable ignored) { }
                           }
@@ -501,9 +609,8 @@ jobs:
                                   if (w < 0) return;
                                   Paint p = (Paint) param.thisObject;
                                   Typeface cur = p.getTypeface();
-                                  if (cur != null && !isOurs(cur) && !sys.containsKey(cur)) return;
-                                  Typeface base = cur == null ? null : (sys.containsKey(cur) ? sys.get(cur) : cur);
-                                  p.setTypeface(target(w >= threshold(), base == regItalic || base == boldItalic));
+                                  if (cur != null && keep.containsKey(cur)) return;
+                                  p.setTypeface(target(w >= threshold(), italicOf(cur)));
                                   param.setResult(true);
                               } catch (Throwable ignored) { }
                           }
@@ -520,9 +627,8 @@ jobs:
                                   if (!(Boolean) param.args[0]) return;
                                   Paint p = (Paint) param.thisObject;
                                   Typeface cur = p.getTypeface();
-                                  if (cur != null && !isOurs(cur) && !sys.containsKey(cur)) return;
-                                  Typeface base = cur == null ? null : (sys.containsKey(cur) ? sys.get(cur) : cur);
-                                  p.setTypeface(target(true, base == regItalic || base == boldItalic));
+                                  if (cur != null && keep.containsKey(cur)) return;
+                                  p.setTypeface(target(true, italicOf(cur)));
                                   param.args[0] = false;
                               } catch (Throwable ignored) { }
                           }
