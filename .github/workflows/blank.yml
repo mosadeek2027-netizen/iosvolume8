@@ -29,7 +29,7 @@ jobs:
           android {
               namespace 'com.fontora.app'
               compileSdk 34
-              defaultConfig { applicationId 'com.fontora.app'; minSdk 31; targetSdk 34; versionCode 3; versionName '3.0' }
+              defaultConfig { applicationId 'com.fontora.app'; minSdk 31; targetSdk 34; versionCode 4; versionName '3.1' }
           }
           dependencies { compileOnly 'de.robv.android.xposed:api:82' }
           EOF_F
@@ -344,10 +344,24 @@ jobs:
                   return t;
               }
 
+              private static boolean reportedMeasure, reportedDraw;
+
+              // diagnostic: shows a message on the screen of the app being hooked (no log reading needed)
+              private static void toast(final Context c, final String m) {
+                  try {
+                      new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                          try {
+                              android.widget.Toast.makeText(c, "Fontora: " + m, android.widget.Toast.LENGTH_LONG).show();
+                          } catch (Throwable ignored) { }
+                      });
+                  } catch (Throwable ignored) { }
+              }
+
               private static void run(Application app, String pkg) {
                   ContentResolver cr = app.getContentResolver();
                   if (Settings.Global.getInt(cr, Keys.ON, 0) != 1) {
                       XposedBridge.log("Fontora: " + pkg + " switch is OFF (fx_on != 1)");
+                      toast(app, "المفتاح مطفأ (fx_on != 1)");
                       return;
                   }
                   File dir = app.getCacheDir();
@@ -355,6 +369,7 @@ jobs:
                   Typeface b = loadSetting(cr, dir, pkg, Keys.BOLD);
                   if (r == null && b == null) {
                       XposedBridge.log("Fontora: " + pkg + " no font could be loaded");
+                      toast(app, "تعذّر تحميل الخط: " + FontFile.error);
                       return;
                   }
                   if (r == null) r = Typeface.DEFAULT;
@@ -371,6 +386,8 @@ jobs:
                   hookEnforce();
                   XposedBridge.log("Fontora: applied in " + pkg + " (system fonts seen: " + sys.size()
                           + ", default now: " + Typeface.DEFAULT + ")");
+                  toast(app, "1) طُبّق في " + pkg + " | خطوط نظام ملتقطة: " + sys.size()
+                          + " | الافتراضي صار خطي: " + (Typeface.DEFAULT == reg));
               }
 
               // ---------- helpers ----------
@@ -662,11 +679,33 @@ jobs:
                                   if (cur != null && isOurs(cur)) return;
                                   Typeface m = remap(cur, 0);
                                   if (m != null && m != cur) tv.setTypeface(m);
+                                  if (!reportedMeasure) {
+                                      reportedMeasure = true;
+                                      toast(tv.getContext(), "2) أول نص: كان وزنه " + (cur == null ? -1 : cur.getWeight())
+                                              + " | بعد التبديل صار خطي: " + isOurs(tv.getTypeface())
+                                              + " | بدّلت: " + (m != null));
+                                  }
                               } catch (Throwable ignored) { }
                           }
                       });
                   } catch (Throwable t) {
                       XposedBridge.log("Fontora hook TextView.onMeasure: " + t);
+                  }
+                  try {
+                      XposedHelpers.findAndHookMethod(TextView.class, "onDraw", android.graphics.Canvas.class, new XC_MethodHook() {
+                          @Override
+                          protected void beforeHookedMethod(MethodHookParam param) {
+                              try {
+                                  if (reportedDraw) return;
+                                  reportedDraw = true;
+                                  TextView tv = (TextView) param.thisObject;
+                                  toast(tv.getContext(), "3) عند الرسم: خط النص خطي: " + isOurs(tv.getTypeface())
+                                          + " | خط الرسم خطي: " + isOurs(tv.getPaint().getTypeface()));
+                              } catch (Throwable ignored) { }
+                          }
+                      });
+                  } catch (Throwable t) {
+                      XposedBridge.log("Fontora hook TextView.onDraw: " + t);
                   }
               }
 
@@ -802,7 +841,7 @@ jobs:
                   TextView head = new TextView(this);
                   head.setTextSize(24);
                   head.setPadding(0, 0, 0, 16);
-                  head.setText("Fontora 3.0");
+                  head.setText("Fontora 3.1");
                   box.addView(head);
 
                   Switch on = new Switch(this);
