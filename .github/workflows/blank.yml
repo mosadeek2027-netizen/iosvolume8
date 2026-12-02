@@ -29,7 +29,7 @@ jobs:
           android {
               namespace 'com.fontora.app'
               compileSdk 34
-              defaultConfig { applicationId 'com.fontora.app'; minSdk 31; targetSdk 34; versionCode 2; versionName '2.0' }
+              defaultConfig { applicationId 'com.fontora.app'; minSdk 31; targetSdk 34; versionCode 3; versionName '3.0' }
           }
           dependencies { compileOnly 'de.robv.android.xposed:api:82' }
           EOF_F
@@ -47,8 +47,13 @@ jobs:
                   <meta-data android:name="xposedmodule" android:value="true" />
                   <meta-data android:name="xposeddescription" android:value="Per-app font changer (apps are chosen in LSPosed scope)" />
                   <meta-data android:name="xposedminversion" android:value="82" />
+                  <meta-data android:name="xposedscope" android:resource="@array/scope" />
               </application>
           </manifest>
+          EOF_F
+          mkdir -p 'app/src/main/res/values'
+          cat > 'app/src/main/res/values/arrays.xml' <<'EOF_F'
+          <resources><string-array name="scope"><item>com.snapchat.android</item><item>com.zhiliaoapp.musically</item><item>com.ss.android.ugc.trill</item><item>com.google.android.googlequicksearchbox</item><item>com.android.chrome</item><item>com.google.android.apps.photos</item><item>com.google.android.gm</item><item>com.google.android.apps.classroom</item><item>com.google.android.apps.docs</item></string-array></resources>
           EOF_F
           mkdir -p 'app/src/main/assets'
           cat > 'app/src/main/assets/xposed_init' <<'EOF_F'
@@ -63,7 +68,120 @@ jobs:
               static final String ON = "fx_on";
               static final String REG = "fx_reg", BOLD = "fx_bold";
 
+              // the only apps the font is meant for: {package, display name}
+              static final String[][] APPS = {
+                      {"com.snapchat.android", "Snapchat"},
+                      {"com.zhiliaoapp.musically", "TikTok"},
+                      {"com.ss.android.ugc.trill", "TikTok (Asia)"},
+                      {"com.google.android.googlequicksearchbox", "Google"},
+                      {"com.android.chrome", "Chrome"},
+                      {"com.google.android.apps.photos", "Google Photos"},
+                      {"com.google.android.gm", "Gmail"},
+                      {"com.google.android.apps.classroom", "Classroom"},
+                      {"com.google.android.apps.docs", "Drive"}};
+
               private Keys() { }
+          }
+          EOF_F
+          cat > 'app/src/main/java/com/fontora/app/ScopeTool.java' <<'EOF_F'
+          package com.fontora.app;
+
+          import android.database.Cursor;
+          import android.database.sqlite.SQLiteDatabase;
+
+          import java.util.HashSet;
+          import java.util.Set;
+
+          // Runs as root through app_process (not inside the app process).
+          // "add": adds the apps of Keys.APPS to this module's scope in LSPosed's own database and enables the module.
+          // "check": changes nothing. Both then read the database back and print:
+          //   ENABLED 0|1, then one "OK <package>" line for every app that is really in the scope.
+          public class ScopeTool {
+              private static final String DB = "/data/adb/lspd/config/modules_config.db";
+              private static final String MODULE = "com.fontora.app";
+
+              public static void main(String[] args) {
+                  try {
+                      System.out.println(run(args.length > 0 && args[0].equals("add")));
+                  } catch (Throwable t) {
+                      System.out.println("ERR " + t);
+                  }
+                  System.exit(0);
+              }
+
+              private static Set<String> columns(SQLiteDatabase db, String table) {
+                  Set<String> out = new HashSet<>();
+                  Cursor c = db.rawQuery("PRAGMA table_info(" + table + ")", null);
+                  while (c.moveToNext()) out.add(c.getString(1));
+                  c.close();
+                  return out;
+              }
+
+              private static boolean inScope(SQLiteDatabase db, String where, String arg, String pkg) {
+                  Cursor c = db.rawQuery("SELECT 1 FROM scope WHERE " + where + " AND app_pkg_name=? AND user_id=0",
+                          new String[]{arg, pkg});
+                  boolean r = c.moveToFirst();
+                  c.close();
+                  return r;
+              }
+
+              private static String run(boolean add) throws Exception {
+                  SQLiteDatabase db = SQLiteDatabase.openDatabase(DB, null,
+                          SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING);
+                  try {
+                      Set<String> modules = columns(db, "modules"), scope = columns(db, "scope");
+                      if (!scope.contains("app_pkg_name") || !scope.contains("user_id")) return "ERR scope schema " + scope;
+                      boolean byId = scope.contains("mid") && modules.contains("mid");
+                      if (!byId && !scope.contains("module_pkg_name")) return "ERR scope schema " + scope;
+                      Cursor c = byId
+                              ? db.rawQuery("SELECT mid FROM modules WHERE module_pkg_name=?", new String[]{MODULE})
+                              : db.rawQuery("SELECT module_pkg_name FROM modules WHERE module_pkg_name=?", new String[]{MODULE});
+                      if (!c.moveToFirst()) {
+                          c.close();
+                          return "ERR the module is not registered in LSPosed yet: open LSPosed, enable the module once, then try again";
+                      }
+                      String arg = byId ? String.valueOf(c.getLong(0)) : MODULE;
+                      c.close();
+                      String where = byId ? "mid=?" : "module_pkg_name=?";
+                      if (add) {
+                          db.beginTransaction();
+                          try {
+                              for (String[] a : Keys.APPS) {
+                                  if (inScope(db, where, arg, a[0])) continue;
+                                  if (byId) {
+                                      db.execSQL("INSERT INTO scope(mid, app_pkg_name, user_id) VALUES (?, ?, 0)",
+                                              new Object[]{Long.valueOf(arg), a[0]});
+                                  } else {
+                                      db.execSQL("INSERT INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES (?, ?, 0)",
+                                              new Object[]{MODULE, a[0]});
+                                  }
+                              }
+                              if (modules.contains("enabled")) {
+                                  db.execSQL("UPDATE modules SET enabled=1 WHERE " + (byId ? "mid=?" : "module_pkg_name=?"),
+                                          new Object[]{byId ? (Object) Long.valueOf(arg) : MODULE});
+                              }
+                              db.setTransactionSuccessful();
+                          } finally {
+                              db.endTransaction();
+                          }
+                      }
+                      StringBuilder sb = new StringBuilder();
+                      String enabled = "1";
+                      if (modules.contains("enabled")) {
+                          Cursor e = db.rawQuery("SELECT enabled FROM modules WHERE " + (byId ? "mid=?" : "module_pkg_name=?"),
+                                  new String[]{arg});
+                          if (e.moveToFirst()) enabled = String.valueOf(e.getInt(0));
+                          e.close();
+                      }
+                      sb.append("ENABLED ").append(enabled).append('\n');
+                      for (String[] a : Keys.APPS) {
+                          if (inScope(db, where, arg, a[0])) sb.append("OK ").append(a[0]).append('\n');
+                      }
+                      return sb.toString();
+                  } finally {
+                      db.close();
+                  }
+              }
           }
           EOF_F
           cat > 'app/src/main/java/com/fontora/app/Hook.java' <<'EOF_F'
@@ -200,8 +318,9 @@ jobs:
               private static final Map<Typeface, Typeface> sys = new IdentityHashMap<>();
 
               static void install(XC_LoadPackage.LoadPackageParam p) {
-                  if (!p.isFirstApplication || p.appInfo == null) return;
                   if (!ALLOWED.contains(p.packageName)) return;
+                  XposedBridge.log("Fontora 3.0: module loaded in " + p.packageName + " (first=" + p.isFirstApplication + ")");
+                  if (!p.isFirstApplication || p.appInfo == null) return;
                   final String pkg = p.packageName;
                   XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
                       @Override
@@ -683,7 +802,7 @@ jobs:
                   TextView head = new TextView(this);
                   head.setTextSize(24);
                   head.setPadding(0, 0, 0, 16);
-                  head.setText("Fontora");
+                  head.setText("Fontora 3.0");
                   box.addView(head);
 
                   Switch on = new Switch(this);
@@ -739,9 +858,81 @@ jobs:
                           .show());
                   box.addView(reboot);
 
+                  section(box, "تطبيقات الخط في LSPosed");
+                  scopeStatus = new TextView(this);
+                  scopeStatus.setTextSize(15);
+                  scopeStatus.setPadding(0, 0, 0, 16);
+                  box.addView(scopeStatus);
+
+                  Button addBtn = new Button(this);
+                  addBtn.setText("إضافة التطبيقات إلى LSPosed");
+                  addBtn.setOnClickListener(b -> scopeRun("add"));
+                  box.addView(addBtn);
+
+                  Button checkBtn = new Button(this);
+                  checkBtn.setText("تحقق من الإضافة");
+                  checkBtn.setOnClickListener(b -> scopeRun("check"));
+                  box.addView(checkBtn);
+
                   ScrollView scroll = new ScrollView(this);
                   scroll.addView(box);
                   setContentView(scroll);
+                  scopeRun("check");
+              }
+
+              private TextView scopeStatus;
+
+              // runs ScopeTool as root: "add" writes the apps into LSPosed's scope, "check" only reads.
+              // Either way the answer comes from reading LSPosed's database back, so a tick means it is really there.
+              private void scopeRun(String mode) {
+                  scopeStatus.setText("جارٍ التنفيذ...");
+                  new Thread(() -> {
+                      String shown;
+                      try {
+                          String cmd = "CLASSPATH=" + getApplicationInfo().sourceDir
+                                  + " app_process /system/bin com.fontora.app.ScopeTool " + mode;
+                          Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+                          java.util.Set<String> ok = new java.util.HashSet<>();
+                          StringBuilder err = new StringBuilder();
+                          String enabled = "?";
+                          try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
+                              String line;
+                              while ((line = r.readLine()) != null) {
+                                  if (line.startsWith("OK ")) ok.add(line.substring(3).trim());
+                                  else if (line.startsWith("ENABLED ")) enabled = line.substring(8).trim();
+                                  else if (err.length() < 1500) err.append(line).append('\n');
+                              }
+                          }
+                          p.waitFor();
+                          if (enabled.equals("?")) {
+                              shown = err.length() == 0
+                                      ? "لا يوجد ناتج: غالبا لم تُمنح صلاحية الروت للتطبيق"
+                                      : "فشل:\n" + err;
+                          } else {
+                              PackageManager pm = getPackageManager();
+                              StringBuilder sb = new StringBuilder();
+                              sb.append("الوحدة في LSPosed: ").append(enabled.equals("1") ? "مفعّلة" : "غير مفعّلة").append('\n');
+                              for (String[] a : Keys.APPS) {
+                                  boolean installed;
+                                  try {
+                                      pm.getPackageInfo(a[0], 0);
+                                      installed = true;
+                                  } catch (Exception e) {
+                                      installed = false;
+                                  }
+                                  sb.append(ok.contains(a[0]) ? "✓ " : "✗ ").append(a[1]);
+                                  if (!installed) sb.append(" (غير مثبت)");
+                                  sb.append('\n');
+                              }
+                              sb.append("\nبعد الإضافة أعد تشغيل الهاتف ليقرأها LSPosed، ثم تأكد منها في صفحة الوحدة داخل LSPosed.");
+                              shown = sb.toString();
+                          }
+                      } catch (Exception e) {
+                          shown = "فشل: " + e;
+                      }
+                      final String s = shown;
+                      runOnUiThread(() -> scopeStatus.setText(s));
+                  }).start();
               }
 
               private int read(String key, int def) { return Settings.Global.getInt(getContentResolver(), key, def); }
