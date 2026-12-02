@@ -29,7 +29,7 @@ jobs:
           android {
               namespace 'com.fontora.app'
               compileSdk 34
-              defaultConfig { applicationId 'com.fontora.app'; minSdk 31; targetSdk 34; versionCode 1; versionName '1.0' }
+              defaultConfig { applicationId 'com.fontora.app'; minSdk 31; targetSdk 34; versionCode 2; versionName '2.0' }
           }
           dependencies { compileOnly 'de.robv.android.xposed:api:82' }
           EOF_F
@@ -45,15 +45,10 @@ jobs:
                       </intent-filter>
                   </activity>
                   <meta-data android:name="xposedmodule" android:value="true" />
-                  <meta-data android:name="xposeddescription" android:value="System and apps font changer" />
+                  <meta-data android:name="xposeddescription" android:value="Per-app font changer (apps are chosen in LSPosed scope)" />
                   <meta-data android:name="xposedminversion" android:value="82" />
-                  <meta-data android:name="xposedscope" android:resource="@array/scope" />
               </application>
           </manifest>
-          EOF_F
-          mkdir -p 'app/src/main/res/values'
-          cat > 'app/src/main/res/values/arrays.xml' <<'EOF_F'
-          <resources><string-array name="scope"><item>com.android.systemui</item><item>com.android.settings</item><item>com.sec.android.app.launcher</item><item>com.samsung.android.dialer</item><item>com.samsung.android.incallui</item><item>com.samsung.android.messaging</item><item>com.samsung.android.app.contacts</item><item>com.sec.android.gallery3d</item><item>com.sec.android.app.camera</item><item>com.sec.android.app.clockpackage</item><item>com.samsung.android.calendar</item><item>com.samsung.android.app.notes</item><item>com.sec.android.app.popupcalculator</item><item>com.samsung.android.honeyboard</item><item>com.sec.android.app.myfiles</item><item>com.sec.android.app.sbrowser</item><item>com.samsung.android.lool</item><item>com.instagram.android</item><item>com.whatsapp</item><item>org.telegram.messenger</item><item>com.openai.chatgpt</item><item>com.android.chrome</item><item>com.google.android.googlequicksearchbox</item><item>com.google.android.youtube</item></string-array></resources>
           EOF_F
           mkdir -p 'app/src/main/assets'
           cat > 'app/src/main/assets/xposed_init' <<'EOF_F'
@@ -65,9 +60,8 @@ jobs:
 
           // setting names stored in Settings.Global (written by the app through root, read by every hooked process)
           final class Keys {
-              static final String ON = "fx_on", MIN = "fx_min";
-              static final String A_REG = "fx_a_reg", A_BOLD = "fx_a_bold";
-              static final String B_REG = "fx_b_reg", B_BOLD = "fx_b_bold";
+              static final String ON = "fx_on";
+              static final String REG = "fx_reg", BOLD = "fx_bold";
 
               private Keys() { }
           }
@@ -162,40 +156,31 @@ jobs:
           import android.app.Application;
           import android.content.ContentResolver;
           import android.content.Context;
-          import android.content.pm.ApplicationInfo;
           import android.graphics.Paint;
           import android.graphics.Typeface;
           import android.provider.Settings;
           import android.widget.TextView;
 
           import java.io.File;
-          import java.util.Arrays;
           import java.util.HashMap;
-          import java.util.HashSet;
           import java.util.IdentityHashMap;
           import java.util.Locale;
           import java.util.Map;
-          import java.util.Set;
 
           import de.robv.android.xposed.XC_MethodHook;
           import de.robv.android.xposed.XposedBridge;
           import de.robv.android.xposed.XposedHelpers;
           import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-          // Group A (section 2): every system app (incl. Samsung keyboard) + the apps in FORCE_A.
-          // Group B (section 1, the main font): Google, Chrome and EVERY other app, including apps installed later.
+          // The font is applied ONLY inside processes of the apps that are ticked in this module's LSPosed scope.
+          // Nothing is written to the system: the system font (default or custom) is never touched,
+          // every change below lives only in the memory of the scoped app's own process.
+          // Two fonts: regular (weights 100-500) and bold (weights 600-900).
           // Three layers are applied so Samsung's own font code cannot undo the change:
           //   1) Typeface statics / system font map / default typeface
           //   2) Typeface.create / defaultFromStyle hooks
           //   3) TextView.setTypeface and Paint.setTypeface hooks (swap system fonts for ours at the view level)
           final class FontHook {
-              private static final Set<String> FORCE_A = new HashSet<>(Arrays.asList(
-                      "com.instagram.android", "com.whatsapp", "com.whatsapp.w4b",
-                      "org.telegram.messenger", "org.telegram.messenger.web"));
-              // Samsung ships these as system apps, but they belong to group B
-              private static final Set<String> FORCE_B = new HashSet<>(Arrays.asList(
-                      "com.android.chrome", "com.google.android.googlequicksearchbox"));
-
               private static boolean done;
               // fixed split: 100-500 use the regular font, 600-900 use the bold font
               private static final int minWeight = 600;
@@ -207,26 +192,18 @@ jobs:
                   if (!p.isFirstApplication || p.appInfo == null) return;
                   if (p.packageName.equals("android") || p.packageName.equals("com.fontora.app")) return;
                   final String pkg = p.packageName;
-                  final boolean groupB = isGroupB(pkg, p.appInfo);
                   XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
                       @Override
                       protected void afterHookedMethod(MethodHookParam param) {
                           if (done) return;
                           done = true;
                           try {
-                              run((Application) param.thisObject, pkg, groupB);
+                              run((Application) param.thisObject, pkg);
                           } catch (Throwable t) {
                               XposedBridge.log("Fontora: " + pkg + " failed: " + t);
                           }
                       }
                   });
-              }
-
-              private static boolean isGroupB(String pkg, ApplicationInfo ai) {
-                  if (FORCE_B.contains(pkg)) return true;
-                  if (FORCE_A.contains(pkg)) return false;
-                  boolean system = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
-                  return !system;
               }
 
               private static Typeface loadSetting(ContentResolver cr, File dir, String pkg, String key) {
@@ -237,12 +214,12 @@ jobs:
                   return t;
               }
 
-              private static void run(Application app, String pkg, boolean groupB) {
+              private static void run(Application app, String pkg) {
                   ContentResolver cr = app.getContentResolver();
                   if (Settings.Global.getInt(cr, Keys.ON, 0) != 1) return;
                   File dir = app.getCacheDir();
-                  Typeface r = loadSetting(cr, dir, pkg, groupB ? Keys.B_REG : Keys.A_REG);
-                  Typeface b = loadSetting(cr, dir, pkg, groupB ? Keys.B_BOLD : Keys.A_BOLD);
+                  Typeface r = loadSetting(cr, dir, pkg, Keys.REG);
+                  Typeface b = loadSetting(cr, dir, pkg, Keys.BOLD);
                   if (r == null && b == null) return;
                   if (r == null) r = Typeface.DEFAULT;
                   if (b == null) b = (r == Typeface.DEFAULT) ? Typeface.DEFAULT_BOLD : Typeface.create(r, Typeface.BOLD);
@@ -254,7 +231,7 @@ jobs:
                   applyStatics();
                   hookCreate();
                   hookViews();
-                  XposedBridge.log("Fontora: applied in " + pkg + " (group " + (groupB ? "B" : "A") + ")");
+                  XposedBridge.log("Fontora: applied in " + pkg);
               }
 
               // ---------- helpers ----------
@@ -545,113 +522,6 @@ jobs:
               }
           }
           EOF_F
-          cat > 'app/src/main/java/com/fontora/app/ScopeTool.java' <<'EOF_F'
-          package com.fontora.app;
-
-          import android.database.Cursor;
-          import android.database.sqlite.SQLiteDatabase;
-          import android.database.sqlite.SQLiteStatement;
-
-          import java.io.BufferedReader;
-          import java.io.FileReader;
-          import java.io.InputStreamReader;
-          import java.util.ArrayList;
-          import java.util.HashSet;
-          import java.util.LinkedHashSet;
-          import java.util.Set;
-
-          // Runs as root through app_process (not inside the app process). Adds the given packages to this
-          // module's scope in LSPosed's own database. LSPosed reads it again after a reboot.
-          public class ScopeTool {
-              private static final String DB = "/data/adb/lspd/config/modules_config.db";
-              private static final String MODULE = "com.fontora.app";
-
-              public static void main(String[] args) {
-                  try {
-                      System.out.println(run(args[0]));
-                  } catch (Throwable t) {
-                      System.out.println("ERR " + t);
-                  }
-                  System.exit(0);
-              }
-
-              private static Set<String> columns(SQLiteDatabase db, String table) {
-                  Set<String> out = new HashSet<>();
-                  Cursor c = db.rawQuery("PRAGMA table_info(" + table + ")", null);
-                  while (c.moveToNext()) out.add(c.getString(1));
-                  c.close();
-                  return out;
-              }
-
-              private static String run(String listFile) throws Exception {
-                  Set<String> pkgs = new LinkedHashSet<>();
-                  try (BufferedReader r = new BufferedReader(new FileReader(listFile))) {
-                      String line;
-                      while ((line = r.readLine()) != null) if (!line.trim().isEmpty()) pkgs.add(line.trim());
-                  } catch (Exception ignored) { }
-                  // root sees every package, even ones the app itself cannot see
-                  try {
-                      Process pm = new ProcessBuilder("pm", "list", "packages", "-s").redirectErrorStream(true).start();
-                      try (BufferedReader r = new BufferedReader(new InputStreamReader(pm.getInputStream()))) {
-                          String line;
-                          while ((line = r.readLine()) != null) {
-                              if (line.startsWith("package:")) pkgs.add(line.substring(8).trim());
-                          }
-                      }
-                      pm.waitFor();
-                  } catch (Exception ignored) { }
-                  pkgs.remove(MODULE);
-                  // the WAL flag keeps the database in WAL mode, as LSPosed's daemon uses it
-                  SQLiteDatabase db = SQLiteDatabase.openDatabase(DB, null,
-                          SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING);
-                  try {
-                      Set<String> modules = columns(db, "modules"), scope = columns(db, "scope");
-                      if (!scope.contains("app_pkg_name") || !scope.contains("user_id")) return "ERR scope schema " + scope;
-                      Cursor c;
-                      String sql;
-                      boolean byId = scope.contains("mid") && modules.contains("mid");
-                      if (byId) {
-                          c = db.rawQuery("SELECT mid FROM modules WHERE module_pkg_name=?", new String[]{MODULE});
-                          sql = "INSERT OR IGNORE INTO scope(mid, app_pkg_name, user_id) VALUES (?, ?, 0)";
-                      } else if (scope.contains("module_pkg_name")) {
-                          c = db.rawQuery("SELECT module_pkg_name FROM modules WHERE module_pkg_name=?", new String[]{MODULE});
-                          sql = "INSERT OR IGNORE INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES (?, ?, 0)";
-                      } else {
-                          return "ERR scope schema " + scope;
-                      }
-                      if (!c.moveToFirst()) {
-                          c.close();
-                          return "ERR the module is not registered in LSPosed yet: enable it in LSPosed once, then reopen this app";
-                      }
-                      long mid = byId ? c.getLong(0) : 0;
-                      c.close();
-                      int added = 0;
-                      db.beginTransaction();
-                      try {
-                          SQLiteStatement st = db.compileStatement(sql);
-                          for (String p : pkgs) {
-                              st.clearBindings();
-                              if (byId) st.bindLong(1, mid); else st.bindString(1, MODULE);
-                              st.bindString(2, p);
-                              if (st.executeInsert() != -1) added++;
-                          }
-                          db.setTransactionSuccessful();
-                      } finally {
-                          db.endTransaction();
-                      }
-                      long inScope = 0;
-                      Cursor cc = byId
-                              ? db.rawQuery("SELECT COUNT(*) FROM scope WHERE mid=?", new String[]{String.valueOf(mid)})
-                              : db.rawQuery("SELECT COUNT(*) FROM scope WHERE module_pkg_name=?", new String[]{MODULE});
-                      if (cc.moveToFirst()) inScope = cc.getLong(0);
-                      cc.close();
-                      return "SYSTEM " + pkgs.size() + "\nADDED " + added + "\nINSCOPE " + inScope;
-                  } finally {
-                      db.close();
-                  }
-              }
-          }
-          EOF_F
           cat > 'app/src/main/java/com/fontora/app/MainActivity.java' <<'EOF_F'
           package com.fontora.app;
 
@@ -669,10 +539,6 @@ jobs:
           import android.widget.TextView;
           import android.widget.Toast;
 
-          import java.io.BufferedReader;
-          import java.io.File;
-          import java.io.FileWriter;
-          import java.io.InputStreamReader;
           import java.util.ArrayList;
           import java.util.Collections;
           import java.util.Enumeration;
@@ -717,12 +583,9 @@ jobs:
                   weights.setText("الأوزان 100 إلى 500 تستخدم الخط العادي، و600 إلى 900 تستخدم الخط العريض.");
                   box.addView(weights);
 
-                  section(box, "القسم 1 (الخط الأساسي): تطبيق جوجل وكروم + كل تطبيق آخر مثبت أو غير مذكور");
-                  picker(box, "عادي", Keys.B_REG);
-                  picker(box, "عريض", Keys.B_BOLD);
-                  section(box, "القسم 2: النظام وكل تطبيقاته + كيبورد سامسونج + انستغرام وواتساب وتيليجرام");
-                  picker(box, "عادي", Keys.A_REG);
-                  picker(box, "عريض", Keys.A_BOLD);
+                  section(box, "الخطوط");
+                  picker(box, "الخط العادي (100 - 500)", Keys.REG);
+                  picker(box, "الخط السميك (600 - 900)", Keys.BOLD);
 
                   section(box, "معاينة آخر خط تم اختياره");
                   preview = new TextView(this);
@@ -734,7 +597,7 @@ jobs:
                   TextView hint = new TextView(this);
                   hint.setTextSize(14);
                   hint.setPadding(0, 24, 0, 24);
-                  hint.setText("اضغط مطولا على زر لمسح اختياره. الخط يُطبَّق عند بدء كل تطبيق: أوقف التطبيق إجباريا أو أعد تشغيل الهاتف. مهم: LSPosed لا يطبّق الوحدة إلا على التطبيقات المحددة في نطاقها، فحدد كل التطبيقات وفعّل خيار الإضافة التلقائية للتطبيقات الجديدة.");
+                  hint.setText("الخط يُطبَّق فقط على التطبيقات التي تحددها في نطاق (Scope) هذه الوحدة داخل LSPosed. خط النظام (الافتراضي أو المثبت يدويا) لا يُمس ولا يتغير في أي تطبيق غير محدد. بعد إضافة تطبيق إلى النطاق أو تغيير الخط: أوقف التطبيق إجباريا ثم افتحه، أو أعد تشغيل الهاتف. اضغط مطولا على زر لمسح اختياره.");
                   box.addView(hint);
 
                   Button rescan = new Button(this);
@@ -759,72 +622,9 @@ jobs:
                           .show());
                   box.addView(reboot);
 
-                  section(box, "حالة تحديد النطاق في LSPosed");
-                  scopeStatus = new TextView(this);
-                  scopeStatus.setTextSize(14);
-                  scopeStatus.setTextIsSelectable(true);
-                  scopeStatus.setPadding(0, 0, 0, 16);
-                  box.addView(scopeStatus);
-
-                  Button scopeBtn = new Button(this);
-                  scopeBtn.setText("تحديد كل تطبيقات النظام في LSPosed");
-                  scopeBtn.setOnClickListener(b -> autoScope());
-                  box.addView(scopeBtn);
-
                   ScrollView scroll = new ScrollView(this);
                   scroll.addView(box);
                   setContentView(scroll);
-                  autoScope();
-              }
-
-              private TextView scopeStatus;
-
-              private void setScopeStatus(String text) {
-                  runOnUiThread(() -> scopeStatus.setText(text));
-              }
-
-              // adds every system app (launchable or not) to this module's LSPosed scope, using root.
-              // LSPosed picks the change up after a reboot.
-              private void autoScope() {
-                  setScopeStatus("جارٍ تحديد تطبيقات النظام في LSPosed...");
-                  new Thread(() -> {
-                      String shown;
-                      try {
-                          File list = new File(getCacheDir(), "fx_system_pkgs.txt");
-                          try (FileWriter w = new FileWriter(list)) {
-                              for (ApplicationInfo ai : getPackageManager().getInstalledApplications(0)) {
-                                  boolean system = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
-                                  if (system && !ai.packageName.equals(getPackageName())) w.write(ai.packageName + "\n");
-                              }
-                          }
-                          list.setReadable(true, false);
-                          String cmd = "CLASSPATH=" + getApplicationInfo().sourceDir
-                                  + " app_process /system/bin com.fontora.app.ScopeTool " + list.getAbsolutePath();
-                          Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
-                          StringBuilder sb = new StringBuilder();
-                          try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                              String line;
-                              while ((line = r.readLine()) != null) {
-                                  if (sb.length() < 1500) sb.append(line).append('\n');
-                              }
-                          }
-                          p.waitFor();
-                          String out = sb.toString().trim();
-                          if (out.isEmpty()) {
-                              shown = "لا يوجد ناتج: غالبا لم تُمنح صلاحية الروت للتطبيق";
-                          } else if (out.contains("INSCOPE")) {
-                              shown = out.replace("SYSTEM", "تطبيقات النظام الموجودة")
-                                      .replace("ADDED", "أُضيف الآن")
-                                      .replace("INSCOPE", "إجمالي ما في نطاق LSPosed")
-                                      + "\nأعد تشغيل الهاتف ليظهرها LSPosed.";
-                          } else {
-                              shown = "فشل:\n" + out;
-                          }
-                      } catch (Exception e) {
-                          shown = "فشل: " + e;
-                      }
-                      setScopeStatus(shown);
-                  }).start();
               }
 
               private int read(String key, int def) { return Settings.Global.getInt(getContentResolver(), key, def); }
@@ -949,7 +749,7 @@ jobs:
                           .show();
               }
 
-              // loads the chosen font here too: proves the file is a valid font before it is used system-wide
+              // loads the chosen font here too: proves the file is a valid font before it is used in other apps
               private void showPreview(String spec) {
                   new Thread(() -> {
                       Typeface tf = FontFile.load(getCacheDir(), spec);
