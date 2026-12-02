@@ -66,6 +66,7 @@ jobs:
           import android.content.Context;
           import android.database.ContentObserver;
           import android.graphics.Color;
+          import android.graphics.Rect;
           import android.graphics.drawable.Drawable;
           import android.graphics.drawable.GradientDrawable;
           import android.os.Build;
@@ -142,11 +143,11 @@ jobs:
                       };
                       for (String k : KEYS) cr.registerContentObserver(Settings.Global.getUriFor(k), false, observer);
                       bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
-                          if (b - t != lastH) schedule();
+                          if (b - t != lastH || (r - l) != lastW) schedule();
                       });
                       bar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                           @Override public void onViewAttachedToWindow(View v) { schedule(); }
-                          @Override public void onViewDetachedFromWindow(View v) { clearLayers(); winApplied = false; surfApplied = false; activeMode = -1; lastH = -1; }
+                          @Override public void onViewDetachedFromWindow(View v) { clearLayers(); kids.clear(); winApplied = false; surfApplied = false; activeMode = -1; lastH = -1; lastW = -1; }
                       });
                       schedule();
                   }
@@ -164,13 +165,15 @@ jobs:
 
                   int activeMode = -1;
                   boolean surfApplied = false;
+                  final ArrayList<Object> kids = new ArrayList<>();
+                  int lastW = -1;
 
                   void apply() {
                       ContentResolver cr = bar.getContext().getContentResolver();
                       try {
                           if (!bar.isAttachedToWindow()) return;
                           int on = gi(cr, "sbb_on", 1);
-                          int mode = clamp(gi(cr, "sbb_mode", 0), 0, 4);
+                          int mode = clamp(gi(cr, "sbb_mode", 5), 0, 5);
                           int radiusDp = clamp(gi(cr, "sbb_radius", 60), 0, 300);
                           int heightPct = clamp(gi(cr, "sbb_height", 100), 10, 100);
                           int gradPct = clamp(gi(cr, "sbb_grad", 70), 0, 100);
@@ -181,6 +184,7 @@ jobs:
                           int barH = bar.getHeight();
                           if (barH <= 0) return;
                           lastH = barH;
+                          lastW = bar.getWidth();
                           float d = bar.getResources().getDisplayMetrics().density;
                           int H = Math.max(1, Math.round(barH * heightPct / 100f));
                           String info = " | crossBlur=" + crossBlur()
@@ -188,16 +192,16 @@ jobs:
                                   + " | sfBlur=" + prop("ro.surface_flinger.supports_background_blur")
                                   + " | sdk=" + Build.VERSION.SDK_INT + " | barH=" + barH + "px";
                           if (on == 0 || radiusDp == 0) {
-                              clearLayers(); clearWindowBlur(); clearSurfaceBlur(); activeMode = -1;
+                              clearLayers(); clearWindowBlur(); clearSurfaceBlur(); clearKids(); activeMode = -1;
                               applyTint(0, 0, 0);
                               status(cr, "off" + info);
                               return;
                           }
                           if (mode != activeMode) {
                               // leaving a mode: undo what it did before starting the new one
-                              clearLayers(); clearWindowBlur(); clearSurfaceBlur();
+                              clearLayers(); clearWindowBlur(); clearSurfaceBlur(); clearKids();
                           }
-                          int[] order = mode == 0 ? new int[]{1, 2, 3} : new int[]{mode};
+                          int[] order = mode == 0 ? new int[]{5, 1, 2, 3} : new int[]{mode};
                           String log = "";
                           int used = -1;
                           float total = radiusDp * d;
@@ -205,25 +209,28 @@ jobs:
                               try {
                                   if (m == 1 || m == 4) {
                                       stack(m == 4, H, total, gradPct / 100f, curve / 100f, steps);
-                                      clearWindowBlur(); clearSurfaceBlur();
+                                      clearWindowBlur(); clearSurfaceBlur(); clearKids();
                                   } else if (m == 2) {
-                                      clearLayers(); clearSurfaceBlur();
+                                      clearLayers(); clearSurfaceBlur(); clearKids();
                                       windowBlur(Math.round(total));
-                                  } else {
-                                      clearLayers(); clearWindowBlur();
+                                  } else if (m == 3) {
+                                      clearLayers(); clearWindowBlur(); clearKids();
                                       surfaceBlur(Math.round(total));
+                                  } else {
+                                      clearLayers(); clearWindowBlur(); clearSurfaceBlur();
+                                      surfaceLayers(H, total, gradPct / 100f, curve / 100f, steps);
                                   }
                                   used = m;
                                   break;
                               } catch (Throwable t) {
                                   log += " [m" + m + " failed: " + t + "]";
                                   XposedBridge.log("StatusBlur mode " + m + " failed: " + t);
-                                  clearLayers();
+                                  clearLayers(); clearKids();
                               }
                           }
                           activeMode = mode;
                           applyTint(barH, tintPct, tintHPct);
-                          String[] names = {"", "layers(BackgroundBlur)", "window(FLAG_BLUR_BEHIND)", "surface(setBackgroundBlurRadius)", "samsung(SemBlurInfo)"};
+                          String[] names = {"", "layers(BackgroundBlur)", "window(FLAG_BLUR_BEHIND)", "surface(setBackgroundBlurRadius)", "samsung(SemBlurInfo)", "kids(SurfaceControl progressive)"};
                           status(cr, used < 0 ? "FAIL:" + log + info
                                   : "mode " + used + " " + names[used] + (mode == 0 ? " (auto)" : "") + log + info);
                       } catch (Throwable t) {
@@ -341,6 +348,64 @@ jobs:
                       surfApplied = true;
                   }
 
+                  // progressive blur made of child layers of the status bar window surface: each one is a nearly
+                  // transparent color layer with its own background blur radius (works wherever mode 3 works)
+                  void surfaceLayers(int H, float total, float g, float p, int N) throws Throwable {
+                      Object vri = XposedHelpers.callMethod(bar, "getViewRootImpl");
+                      if (vri == null) throw new IllegalStateException("no ViewRootImpl");
+                      Object parent = XposedHelpers.callMethod(vri, "getSurfaceControl");
+                      if (parent == null) throw new IllegalStateException("no SurfaceControl");
+                      Class<?> bc = XposedHelpers.findClass("android.view.SurfaceControl$Builder", null);
+                      Class<?> tc = XposedHelpers.findClass("android.view.SurfaceControl$Transaction", null);
+                      if (kids.size() != N) {
+                          clearKids();
+                          for (int m = 1; m <= N; m++) {
+                              Object b = XposedHelpers.newInstance(bc);
+                              XposedHelpers.callMethod(b, "setName", "StatusBlur" + m);
+                              XposedHelpers.callMethod(b, "setParent", parent);
+                              XposedHelpers.callMethod(b, "setColorLayer");
+                              kids.add(XposedHelpers.callMethod(b, "build"));
+                          }
+                      }
+                      Object t = XposedHelpers.newInstance(tc);
+                      int W = bar.getWidth();
+                      double prev = 0;
+                      for (int m = 1; m <= N; m++) {
+                          double e = total * Math.pow((m - 0.5) / N, p);
+                          float r = (float) Math.sqrt(Math.max(0, e * e - prev * prev));
+                          prev = e;
+                          int rp = Math.max(1, Math.round(r));
+                          int hm = Math.max(1, Math.round(H * ((1f - g) + g * (N - m + 1) / (float) N)));
+                          Object sc = kids.get(m - 1);
+                          Rect crop = new Rect(0, 0, W, hm);
+                          try {
+                              XposedHelpers.callMethod(t, "setCrop", sc, crop);
+                          } catch (Throwable e1) {
+                              XposedHelpers.callMethod(t, "setWindowCrop", sc, crop);
+                          }
+                          XposedHelpers.callMethod(t, "setLayer", sc, -1000 + m);
+                          XposedHelpers.callMethod(t, "setColor", sc, new float[]{0f, 0f, 0f});
+                          XposedHelpers.callMethod(t, "setAlpha", sc, 0.004f);
+                          XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, rp);
+                          XposedHelpers.callMethod(t, "show", sc);
+                      }
+                      XposedHelpers.callMethod(t, "apply");
+                  }
+
+                  void clearKids() {
+                      if (kids.isEmpty()) return;
+                      try {
+                          Class<?> tc = XposedHelpers.findClass("android.view.SurfaceControl$Transaction", null);
+                          Object t = XposedHelpers.newInstance(tc);
+                          for (Object sc : kids) {
+                              try { XposedHelpers.callMethod(t, "remove", sc); } catch (Throwable ignored) { }
+                          }
+                          XposedHelpers.callMethod(t, "apply");
+                      } catch (Throwable ignored) { }
+                      kids.clear();
+                  }
+
+
                   void clearSurfaceBlur() {
                       if (!surfApplied) return;
                       surfApplied = false;
@@ -431,7 +496,7 @@ jobs:
               }
 
               static final P[] PS = {
-                  new P("sbb_mode", "طريقة الطمس", "", 0, 4, 0, new String[]{"تلقائي", "1: طبقات BackgroundBlur", "2: نافذة FLAG_BLUR_BEHIND", "3: SurfaceControl", "4: سامسونج SemBlurInfo"}),
+                  new P("sbb_mode", "طريقة الطمس", "", 0, 5, 5, new String[]{"تلقائي", "1: طبقات BackgroundBlur", "2: نافذة FLAG_BLUR_BEHIND", "3: SurfaceControl موحّد", "4: سامسونج SemBlurInfo", "5: طبقات SurfaceControl متدرّجة"}),
                   new P("sbb_radius", "شدة الطمس", " dp", 0, 300, 60),
                   new P("sbb_height", "ارتفاع الطمس (من ارتفاع الشريط)", " %", 10, 100, 100),
                   new P("sbb_grad", "التدرّج (طول التلاشي للأسفل)", " %", 0, 100, 70),
@@ -526,7 +591,7 @@ jobs:
                   note.setPadding(0, 48, 0, 0);
                   note.setText("ملاحظة: التطبيق يحتاج صلاحية الروت لحفظ الإعدادات. فعّل الوحدة لنطاق SystemUI (واجهة النظام) ثم أعد تشغيله. "
                           + "الطمس يختفي تلقائياً مع شريط الحالة في وضع ملء الشاشة ويظهر معه عند سحبه. "
-                          + "إن لم ترَ ضباباً: جرّب «طريقة الطمس» من 1 إلى 4 واحدة واحدة مع شدة 100 أو أكثر، وأرسل لي سطر الحالة أعلاه. "
+                          + "إن لم ترَ ضباباً: جرّب «طريقة الطمس» من 1 إلى 5 واحدة واحدة (3 و2 موحّدتان بدون تدرّج) مع شدة 100 أو أكثر، وأرسل لي سطر الحالة أعلاه. "
                           + "تأكد أن «Reduce transparency/blur» في الوصول وإيقاف توفير الطاقة، و«تعطيل ضبابية النوافذ» في خيارات المطور مطفأة. "
                           + "أقصى ارتفاع للتأثير هو ارتفاع شريط الحالة نفسه.");
                   box.addView(note);
