@@ -88,7 +88,7 @@ jobs:
           import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
           public class Hook implements IXposedHookLoadPackage {
-              static final String[] KEYS = {"sbb_on", "sbb_radius", "sbb_height", "sbb_grad", "sbb_steps", "sbb_tint"};
+              static final String[] KEYS = {"sbb_on", "sbb_mode", "sbb_radius", "sbb_height", "sbb_grad", "sbb_curve", "sbb_steps", "sbb_tint", "sbb_tint_h"};
               static final WeakHashMap<ViewGroup, Ctl> CTLS = new WeakHashMap<>();
 
               @Override
@@ -146,7 +146,7 @@ jobs:
                       });
                       bar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
                           @Override public void onViewAttachedToWindow(View v) { schedule(); }
-                          @Override public void onViewDetachedFromWindow(View v) { clearLayers(); winApplied = false; lastH = -1; }
+                          @Override public void onViewDetachedFromWindow(View v) { clearLayers(); winApplied = false; surfApplied = false; activeMode = -1; lastH = -1; }
                       });
                       schedule();
                   }
@@ -162,55 +162,82 @@ jobs:
 
                   static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
 
+                  int activeMode = -1;
+                  boolean surfApplied = false;
+
                   void apply() {
                       ContentResolver cr = bar.getContext().getContentResolver();
                       try {
                           if (!bar.isAttachedToWindow()) return;
                           int on = gi(cr, "sbb_on", 1);
-                          int radiusDp = clamp(gi(cr, "sbb_radius", 20), 0, 100);
+                          int mode = clamp(gi(cr, "sbb_mode", 0), 0, 4);
+                          int radiusDp = clamp(gi(cr, "sbb_radius", 60), 0, 300);
                           int heightPct = clamp(gi(cr, "sbb_height", 100), 10, 100);
                           int gradPct = clamp(gi(cr, "sbb_grad", 70), 0, 100);
-                          int steps = clamp(gi(cr, "sbb_steps", 8), 2, 14);
-                          int tintPct = clamp(gi(cr, "sbb_tint", 0), 0, 80);
+                          int curve = clamp(gi(cr, "sbb_curve", 100), 20, 400);
+                          int steps = clamp(gi(cr, "sbb_steps", 10), 2, 30);
+                          int tintPct = clamp(gi(cr, "sbb_tint", 0), 0, 100);
+                          int tintHPct = clamp(gi(cr, "sbb_tint_h", 100), 10, 100);
                           int barH = bar.getHeight();
-                          if (on == 0 || radiusDp == 0) {
-                              clearLayers();
-                              clearWindowBlur();
-                              lastH = barH;
-                              status(cr, "off");
-                              return;
-                          }
                           if (barH <= 0) return;
                           lastH = barH;
                           float d = bar.getResources().getDisplayMetrics().density;
-                          float total = radiusDp * d;
                           int H = Math.max(1, Math.round(barH * heightPct / 100f));
-                          String err = "";
-                          boolean ok = false;
-                          try {
-                              ok = stack(H, total, gradPct / 100f, steps, tintPct);
-                          } catch (Throwable t) {
-                              err = t.toString();
-                              XposedBridge.log("StatusBlur stack failed: " + t);
-                          }
-                          String info = " | crossBlur=" + crossBlur() + " | sdk=" + Build.VERSION.SDK_INT + " | barH=" + barH + "px";
-                          if (ok) {
-                              clearWindowBlur();
-                              status(cr, "stack: " + steps + " layers, H=" + H + "px" + info);
+                          String info = " | crossBlur=" + crossBlur()
+                                  + " | disableWindowBlurs=" + gi(cr, "disable_window_blurs", 0)
+                                  + " | sfBlur=" + prop("ro.surface_flinger.supports_background_blur")
+                                  + " | sdk=" + Build.VERSION.SDK_INT + " | barH=" + barH + "px";
+                          if (on == 0 || radiusDp == 0) {
+                              clearLayers(); clearWindowBlur(); clearSurfaceBlur(); activeMode = -1;
+                              applyTint(0, 0, 0);
+                              status(cr, "off" + info);
                               return;
                           }
-                          clearLayers();
-                          try {
-                              ok = windowBlur(Math.round(total));
-                          } catch (Throwable t) {
-                              err += " / " + t;
-                              XposedBridge.log("StatusBlur window failed: " + t);
+                          if (mode != activeMode) {
+                              // leaving a mode: undo what it did before starting the new one
+                              clearLayers(); clearWindowBlur(); clearSurfaceBlur();
                           }
-                          status(cr, ok ? "window (fallback, no gradient): stack failed: " + err + info
-                                        : "FAIL: " + err + info);
+                          int[] order = mode == 0 ? new int[]{1, 2, 3} : new int[]{mode};
+                          String log = "";
+                          int used = -1;
+                          float total = radiusDp * d;
+                          for (int m : order) {
+                              try {
+                                  if (m == 1 || m == 4) {
+                                      stack(m == 4, H, total, gradPct / 100f, curve / 100f, steps);
+                                      clearWindowBlur(); clearSurfaceBlur();
+                                  } else if (m == 2) {
+                                      clearLayers(); clearSurfaceBlur();
+                                      windowBlur(Math.round(total));
+                                  } else {
+                                      clearLayers(); clearWindowBlur();
+                                      surfaceBlur(Math.round(total));
+                                  }
+                                  used = m;
+                                  break;
+                              } catch (Throwable t) {
+                                  log += " [m" + m + " failed: " + t + "]";
+                                  XposedBridge.log("StatusBlur mode " + m + " failed: " + t);
+                                  clearLayers();
+                              }
+                          }
+                          activeMode = mode;
+                          applyTint(barH, tintPct, tintHPct);
+                          String[] names = {"", "layers(BackgroundBlur)", "window(FLAG_BLUR_BEHIND)", "surface(setBackgroundBlurRadius)", "samsung(SemBlurInfo)"};
+                          status(cr, used < 0 ? "FAIL:" + log + info
+                                  : "mode " + used + " " + names[used] + (mode == 0 ? " (auto)" : "") + log + info);
                       } catch (Throwable t) {
                           XposedBridge.log("StatusBlur apply: " + t);
                           status(cr, "ERROR: " + t);
+                      }
+                  }
+
+                  static String prop(String k) {
+                      try {
+                          return String.valueOf(XposedHelpers.callStaticMethod(
+                                  XposedHelpers.findClass("android.os.SystemProperties", null), "get", k, "?"));
+                      } catch (Throwable t) {
+                          return "err";
                       }
                   }
 
@@ -229,19 +256,35 @@ jobs:
                       try { Settings.Global.putString(cr, "sbb_status", s); } catch (Throwable ignored) { }
                   }
 
+                  Object semInfo(int radiusPx) throws Throwable {
+                      ClassLoader cl = bar.getContext().getClassLoader();
+                      Class<?> ic = XposedHelpers.findClassIfExists("com.samsung.android.view.SemBlurInfo", cl);
+                      if (ic == null) ic = XposedHelpers.findClassIfExists("android.view.SemBlurInfo", cl);
+                      if (ic == null) throw new IllegalStateException("SemBlurInfo not found");
+                      Class<?> bc = XposedHelpers.findClass(ic.getName() + "$Builder", cl);
+                      int win = XposedHelpers.getStaticIntField(ic, "BLUR_MODE_WINDOW");
+                      Object b = XposedHelpers.newInstance(bc, win);
+                      XposedHelpers.callMethod(b, "setRadius", radiusPx);
+                      try { XposedHelpers.callMethod(b, "setBackgroundColor", 0); } catch (Throwable ignored) { }
+                      return XposedHelpers.callMethod(b, "build");
+                  }
+
                   // layers stacked on top of each other: each one blurs what is behind it, so the blur adds up
                   // near the top and falls off toward the bottom (progressive blur like iOS)
-                  boolean stack(int H, float total, float g, int N, int tintPct) throws Throwable {
+                  void stack(boolean sem, int H, float total, float g, float p, int N) throws Throwable {
                       if (!(bar instanceof FrameLayout)) throw new IllegalStateException("bar is " + bar.getClass().getName());
                       Object vri = XposedHelpers.callMethod(bar, "getViewRootImpl");
                       if (vri == null) throw new IllegalStateException("no ViewRootImpl");
                       if (layers.size() != N) {
                           clearLayers();
                           for (int m = 1; m <= N; m++) {
-                              Object dr = XposedHelpers.callMethod(vri, "createBackgroundBlurDrawable");
-                              if (dr == null) throw new IllegalStateException("createBackgroundBlurDrawable returned null");
                               View v = new View(bar.getContext());
-                              v.setBackground((Drawable) dr);
+                              Object dr = null;
+                              if (!sem) {
+                                  dr = XposedHelpers.callMethod(vri, "createBackgroundBlurDrawable");
+                                  if (dr == null) throw new IllegalStateException("createBackgroundBlurDrawable returned null");
+                                  v.setBackground((Drawable) dr);
+                              }
                               v.setClickable(false);
                               v.setFocusable(false);
                               v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -250,17 +293,26 @@ jobs:
                               blurs.add(dr);
                           }
                       }
+                      double prev = 0;
                       for (int m = 1; m <= N; m++) {
-                          // layer m covers the strip where at least m layers overlap
-                          float r = (m == 1) ? 0.5f * total / N : (total / N) * (float) Math.sqrt(2 * m - 2);
+                          // E_m: total blur wanted where m layers overlap; each layer adds the difference in quadrature
+                          double e = total * Math.pow((m - 0.5) / N, p);
+                          float r = (float) Math.sqrt(Math.max(0, e * e - prev * prev));
+                          prev = e;
+                          int rp = Math.max(1, Math.round(r));
                           int hm = Math.max(1, Math.round(H * ((1f - g) + g * (N - m + 1) / (float) N)));
-                          XposedHelpers.callMethod(blurs.get(m - 1), "setBlurRadius", Math.max(1, Math.round(r)));
                           View v = layers.get(m - 1);
+                          if (sem) XposedHelpers.callMethod(v, "semSetBlurInfo", semInfo(rp));
+                          else XposedHelpers.callMethod(blurs.get(m - 1), "setBlurRadius", rp);
                           FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
                           if (lp.height != hm) { lp.height = hm; v.setLayoutParams(lp); }
                       }
-                      if (tintView != null) { bar.removeView(tintView); tintView = null; }
-                      if (tintPct > 0) {
+                  }
+
+                  void applyTint(int barH, int tintPct, int tintHPct) {
+                      try {
+                          if (tintView != null) { bar.removeView(tintView); tintView = null; }
+                          if (tintPct <= 0 || barH <= 0 || !(bar instanceof FrameLayout)) return;
                           tintView = new View(bar.getContext());
                           int a = Math.round(255f * tintPct / 100f);
                           GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -269,9 +321,37 @@ jobs:
                           tintView.setClickable(false);
                           tintView.setFocusable(false);
                           tintView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                          bar.addView(tintView, layers.size(), new FrameLayout.LayoutParams(-1, H, Gravity.TOP));
+                          bar.addView(tintView, layers.size(),
+                                  new FrameLayout.LayoutParams(-1, Math.max(1, Math.round(barH * tintHPct / 100f)), Gravity.TOP));
+                      } catch (Throwable t) {
+                          XposedBridge.log("StatusBlur tint: " + t);
                       }
-                      return true;
+                  }
+
+                  // blur of everything behind the whole status bar window, through its SurfaceControl
+                  void surfaceBlur(int radiusPx) throws Throwable {
+                      Object vri = XposedHelpers.callMethod(bar, "getViewRootImpl");
+                      if (vri == null) throw new IllegalStateException("no ViewRootImpl");
+                      Object sc = XposedHelpers.callMethod(vri, "getSurfaceControl");
+                      if (sc == null) throw new IllegalStateException("no SurfaceControl");
+                      Class<?> tc = XposedHelpers.findClass("android.view.SurfaceControl$Transaction", null);
+                      Object t = XposedHelpers.newInstance(tc);
+                      XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, Math.max(1, radiusPx));
+                      XposedHelpers.callMethod(t, "apply");
+                      surfApplied = true;
+                  }
+
+                  void clearSurfaceBlur() {
+                      if (!surfApplied) return;
+                      surfApplied = false;
+                      try {
+                          Object vri = XposedHelpers.callMethod(bar, "getViewRootImpl");
+                          Object sc = XposedHelpers.callMethod(vri, "getSurfaceControl");
+                          Class<?> tc = XposedHelpers.findClass("android.view.SurfaceControl$Transaction", null);
+                          Object t = XposedHelpers.newInstance(tc);
+                          XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, 0);
+                          XposedHelpers.callMethod(t, "apply");
+                      } catch (Throwable ignored) { }
                   }
 
                   void clearLayers() {
@@ -342,17 +422,23 @@ jobs:
               static final class P {
                   final String key, label, unit;
                   final int min, max, def;
-                  P(String key, String label, String unit, int min, int max, int def) {
-                      this.key = key; this.label = label; this.unit = unit; this.min = min; this.max = max; this.def = def;
+                  final String[] names;
+                  P(String key, String label, String unit, int min, int max, int def) { this(key, label, unit, min, max, def, null); }
+                  P(String key, String label, String unit, int min, int max, int def, String[] names) {
+                      this.key = key; this.label = label; this.unit = unit; this.min = min; this.max = max; this.def = def; this.names = names;
                   }
+                  String text(int v) { return label + ": " + (names != null ? names[v] : v + unit); }
               }
 
               static final P[] PS = {
-                  new P("sbb_radius", "شدة الطمس", " dp", 0, 60, 20),
-                  new P("sbb_height", "الارتفاع (من ارتفاع الشريط)", " %", 10, 100, 100),
-                  new P("sbb_grad", "التدرّج (نعومة التلاشي للأسفل)", " %", 0, 100, 70),
-                  new P("sbb_steps", "جودة التدرّج (عدد الطبقات)", "", 3, 12, 8),
-                  new P("sbb_tint", "تظليل أسود خفيف", " %", 0, 60, 0),
+                  new P("sbb_mode", "طريقة الطمس", "", 0, 4, 0, new String[]{"تلقائي", "1: طبقات BackgroundBlur", "2: نافذة FLAG_BLUR_BEHIND", "3: SurfaceControl", "4: سامسونج SemBlurInfo"}),
+                  new P("sbb_radius", "شدة الطمس", " dp", 0, 300, 60),
+                  new P("sbb_height", "ارتفاع الطمس (من ارتفاع الشريط)", " %", 10, 100, 100),
+                  new P("sbb_grad", "التدرّج (طول التلاشي للأسفل)", " %", 0, 100, 70),
+                  new P("sbb_curve", "انحدار التدرّج (أقل = أنعم قرب الأسفل)", " %", 20, 400, 100),
+                  new P("sbb_steps", "جودة التدرّج (عدد الطبقات)", "", 2, 30, 10),
+                  new P("sbb_tint", "قوة التظليل الأسود", " %", 0, 100, 0),
+                  new P("sbb_tint_h", "ارتفاع التظليل", " %", 10, 100, 100),
               };
 
               private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -401,14 +487,14 @@ jobs:
                       label.setTextSize(17);
                       int v = Settings.Global.getInt(getContentResolver(), p.key, p.def);
                       v = Math.max(p.min, Math.min(p.max, v));
-                      label.setText(p.label + ": " + v + p.unit);
+                      label.setText(p.text(v));
                       SeekBar bar = new SeekBar(this);
                       bar.setMax(p.max - p.min);
                       bar.setProgress(v - p.min);
                       bar.setPadding(32, 24, 32, 56);
                       bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                           @Override public void onProgressChanged(SeekBar s, int prog, boolean user) {
-                              label.setText(p.label + ": " + (prog + p.min) + p.unit);
+                              label.setText(p.text(prog + p.min));
                               if (user) put(p.key, prog + p.min);
                           }
                           @Override public void onStartTrackingTouch(SeekBar s) { }
@@ -428,7 +514,7 @@ jobs:
                       put("sbb_on", 1);
                       for (int i = 0; i < PS.length; i++) {
                           bars.get(i).setProgress(PS[i].def - PS[i].min);
-                          labels.get(i).setText(PS[i].label + ": " + PS[i].def + PS[i].unit);
+                          labels.get(i).setText(PS[i].text(PS[i].def));
                           put(PS[i].key, PS[i].def);
                       }
                       silent = false;
@@ -440,6 +526,8 @@ jobs:
                   note.setPadding(0, 48, 0, 0);
                   note.setText("ملاحظة: التطبيق يحتاج صلاحية الروت لحفظ الإعدادات. فعّل الوحدة لنطاق SystemUI (واجهة النظام) ثم أعد تشغيله. "
                           + "الطمس يختفي تلقائياً مع شريط الحالة في وضع ملء الشاشة ويظهر معه عند سحبه. "
+                          + "إن لم ترَ ضباباً: جرّب «طريقة الطمس» من 1 إلى 4 واحدة واحدة مع شدة 100 أو أكثر، وأرسل لي سطر الحالة أعلاه. "
+                          + "تأكد أن «Reduce transparency/blur» في الوصول وإيقاف توفير الطاقة، و«تعطيل ضبابية النوافذ» في خيارات المطور مطفأة. "
                           + "أقصى ارتفاع للتأثير هو ارتفاع شريط الحالة نفسه.");
                   box.addView(note);
 
