@@ -1,4 +1,4 @@
-name: Build Fontora
+name: Build APK
 on:
   workflow_dispatch:
   push:
@@ -27,17 +27,16 @@ jobs:
           cat > 'app/build.gradle' <<'EOF_F'
           plugins { id 'com.android.application' }
           android {
-              namespace 'com.fontora.app'
+              namespace 'com.my.statusblur'
               compileSdk 34
-              defaultConfig { applicationId 'com.fontora.app'; minSdk 31; targetSdk 34; versionCode 5; versionName '3.2' }
+              defaultConfig { applicationId 'com.my.statusblur'; minSdk 31; targetSdk 34; versionCode 1; versionName '1.0' }
           }
           dependencies { compileOnly 'de.robv.android.xposed:api:82' }
           EOF_F
           mkdir -p 'app/src/main'
           cat > 'app/src/main/AndroidManifest.xml' <<'EOF_F'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-              <application android:label="Fontora" android:supportsRtl="true" android:theme="@android:style/Theme.DeviceDefault">
+              <application android:label="Status Blur" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -45,7 +44,7 @@ jobs:
                       </intent-filter>
                   </activity>
                   <meta-data android:name="xposedmodule" android:value="true" />
-                  <meta-data android:name="xposeddescription" android:value="Per-app font changer (apps are chosen in LSPosed scope)" />
+                  <meta-data android:name="xposeddescription" android:value="iPhone-style progressive blur behind the status bar" />
                   <meta-data android:name="xposedminversion" android:value="82" />
                   <meta-data android:name="xposedscope" android:resource="@array/scope" />
               </application>
@@ -53,1100 +52,432 @@ jobs:
           EOF_F
           mkdir -p 'app/src/main/res/values'
           cat > 'app/src/main/res/values/arrays.xml' <<'EOF_F'
-          <resources><string-array name="scope"><item>com.snapchat.android</item><item>com.zhiliaoapp.musically</item><item>com.ss.android.ugc.trill</item><item>com.google.android.googlequicksearchbox</item><item>com.android.chrome</item><item>com.google.android.apps.photos</item><item>com.google.android.gm</item><item>com.google.android.apps.classroom</item><item>com.google.android.apps.docs</item></string-array></resources>
+          <resources><string-array name="scope"><item>com.android.systemui</item></string-array></resources>
           EOF_F
           mkdir -p 'app/src/main/assets'
           cat > 'app/src/main/assets/xposed_init' <<'EOF_F'
-          com.fontora.app.Hook
+          com.my.statusblur.Hook
           EOF_F
-          mkdir -p 'app/src/main/java/com/fontora/app'
-          cat > 'app/src/main/java/com/fontora/app/Keys.java' <<'EOF_F'
-          package com.fontora.app;
+          mkdir -p 'app/src/main/java/com/my/statusblur'
+          cat > 'app/src/main/java/com/my/statusblur/Hook.java' <<'EOF_F'
+          package com.my.statusblur;
 
-          // setting names stored in Settings.Global (written by the app through root, read by every hooked process)
-          final class Keys {
-              static final String ON = "fx_on";
-              static final String REG = "fx_reg", BOLD = "fx_bold";
-              // how the font file is turned into a Typeface (1 to 4), see FontFile
-              static final String MODE = "fx_mode";
-
-              // the only apps the font is meant for: {package, display name}
-              static final String[][] APPS = {
-                      {"com.snapchat.android", "Snapchat"},
-                      {"com.zhiliaoapp.musically", "TikTok"},
-                      {"com.ss.android.ugc.trill", "TikTok (Asia)"},
-                      {"com.google.android.googlequicksearchbox", "Google"},
-                      {"com.android.chrome", "Chrome"},
-                      {"com.google.android.apps.photos", "Google Photos"},
-                      {"com.google.android.gm", "Gmail"},
-                      {"com.google.android.apps.classroom", "Classroom"},
-                      {"com.google.android.apps.docs", "Drive"}};
-
-              private Keys() { }
-          }
-          EOF_F
-          cat > 'app/src/main/java/com/fontora/app/ScopeTool.java' <<'EOF_F'
-          package com.fontora.app;
-
-          import android.database.Cursor;
-          import android.database.sqlite.SQLiteDatabase;
-
-          import java.util.HashSet;
-          import java.util.Set;
-
-          // Runs as root through app_process (not inside the app process).
-          // "add": adds the apps of Keys.APPS to this module's scope in LSPosed's own database and enables the module.
-          // "check": changes nothing. Both then read the database back and print:
-          //   ENABLED 0|1, then one "OK <package>" line for every app that is really in the scope.
-          public class ScopeTool {
-              private static final String DB = "/data/adb/lspd/config/modules_config.db";
-              private static final String MODULE = "com.fontora.app";
-
-              public static void main(String[] args) {
-                  try {
-                      System.out.println(run(args.length > 0 && args[0].equals("add")));
-                  } catch (Throwable t) {
-                      System.out.println("ERR " + t);
-                  }
-                  System.exit(0);
-              }
-
-              private static Set<String> columns(SQLiteDatabase db, String table) {
-                  Set<String> out = new HashSet<>();
-                  Cursor c = db.rawQuery("PRAGMA table_info(" + table + ")", null);
-                  while (c.moveToNext()) out.add(c.getString(1));
-                  c.close();
-                  return out;
-              }
-
-              private static boolean inScope(SQLiteDatabase db, String where, String arg, String pkg) {
-                  Cursor c = db.rawQuery("SELECT 1 FROM scope WHERE " + where + " AND app_pkg_name=? AND user_id=0",
-                          new String[]{arg, pkg});
-                  boolean r = c.moveToFirst();
-                  c.close();
-                  return r;
-              }
-
-              private static String run(boolean add) throws Exception {
-                  SQLiteDatabase db = SQLiteDatabase.openDatabase(DB, null,
-                          SQLiteDatabase.OPEN_READWRITE | SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING);
-                  try {
-                      Set<String> modules = columns(db, "modules"), scope = columns(db, "scope");
-                      if (!scope.contains("app_pkg_name") || !scope.contains("user_id")) return "ERR scope schema " + scope;
-                      boolean byId = scope.contains("mid") && modules.contains("mid");
-                      if (!byId && !scope.contains("module_pkg_name")) return "ERR scope schema " + scope;
-                      Cursor c = byId
-                              ? db.rawQuery("SELECT mid FROM modules WHERE module_pkg_name=?", new String[]{MODULE})
-                              : db.rawQuery("SELECT module_pkg_name FROM modules WHERE module_pkg_name=?", new String[]{MODULE});
-                      if (!c.moveToFirst()) {
-                          c.close();
-                          return "ERR the module is not registered in LSPosed yet: open LSPosed, enable the module once, then try again";
-                      }
-                      String arg = byId ? String.valueOf(c.getLong(0)) : MODULE;
-                      c.close();
-                      String where = byId ? "mid=?" : "module_pkg_name=?";
-                      if (add) {
-                          db.beginTransaction();
-                          try {
-                              for (String[] a : Keys.APPS) {
-                                  if (inScope(db, where, arg, a[0])) continue;
-                                  if (byId) {
-                                      db.execSQL("INSERT INTO scope(mid, app_pkg_name, user_id) VALUES (?, ?, 0)",
-                                              new Object[]{Long.valueOf(arg), a[0]});
-                                  } else {
-                                      db.execSQL("INSERT INTO scope(module_pkg_name, app_pkg_name, user_id) VALUES (?, ?, 0)",
-                                              new Object[]{MODULE, a[0]});
-                                  }
-                              }
-                              if (modules.contains("enabled")) {
-                                  db.execSQL("UPDATE modules SET enabled=1 WHERE " + (byId ? "mid=?" : "module_pkg_name=?"),
-                                          new Object[]{byId ? (Object) Long.valueOf(arg) : MODULE});
-                              }
-                              db.setTransactionSuccessful();
-                          } finally {
-                              db.endTransaction();
-                          }
-                      }
-                      StringBuilder sb = new StringBuilder();
-                      String enabled = "1";
-                      if (modules.contains("enabled")) {
-                          Cursor e = db.rawQuery("SELECT enabled FROM modules WHERE " + (byId ? "mid=?" : "module_pkg_name=?"),
-                                  new String[]{arg});
-                          if (e.moveToFirst()) enabled = String.valueOf(e.getInt(0));
-                          e.close();
-                      }
-                      sb.append("ENABLED ").append(enabled).append('\n');
-                      for (String[] a : Keys.APPS) {
-                          if (inScope(db, where, arg, a[0])) sb.append("OK ").append(a[0]).append('\n');
-                      }
-                      return sb.toString();
-                  } finally {
-                      db.close();
-                  }
-              }
-          }
-          EOF_F
-          cat > 'app/src/main/java/com/fontora/app/Hook.java' <<'EOF_F'
-          package com.fontora.app;
-
-          import de.robv.android.xposed.IXposedHookLoadPackage;
-          import de.robv.android.xposed.XposedBridge;
-          import de.robv.android.xposed.callbacks.XC_LoadPackage;
-
-          public class Hook implements IXposedHookLoadPackage {
-              @Override
-              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam p) {
-                  try {
-                      FontHook.install(p);
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora: install failed in " + p.packageName + ": " + t);
-                  }
-              }
-          }
-          EOF_F
-          cat > 'app/src/main/java/com/fontora/app/FontFile.java' <<'EOF_F'
-          package com.fontora.app;
-
-          import android.graphics.Typeface;
-
-          import java.io.File;
-          import java.io.FileOutputStream;
-          import java.io.InputStream;
-          import java.io.OutputStream;
-          import java.util.zip.ZipEntry;
-          import java.util.zip.ZipFile;
-
-          // Loads a font given as "apkPath|entryInsideApk". The font is copied out of the APK into
-          // the calling app's cache once, then loaded from there. No Xposed classes here, so the
-          // settings screen can use it too (for the preview).
-          final class FontFile {
-              static String error = "";
-              // 1 createFromFile, 2 Typeface.Builder(File), 3 Font/FontFamily + CustomFallbackBuilder, 4 Typeface.Builder(FileDescriptor)
-              static int mode = 1;
-
-              private FontFile() { }
-
-              private static Typeface fail(String msg) {
-                  error = msg;
-                  return null;
-              }
-
-              static Typeface load(File dir, String spec) {
-                  try {
-                      if (spec == null || spec.equals("none")) return fail("no font selected");
-                      int i = spec.indexOf('|');
-                      if (i <= 0) return fail("bad setting value");
-                      String apk = spec.substring(0, i), entry = spec.substring(i + 1);
-                      File src = new File(apk);
-                      if (!src.exists()) return fail("font apk not found (moved or updated?): " + apk);
-                      if (!src.canRead()) return fail("font apk not readable: " + apk);
-                      String ext = entry.toLowerCase().endsWith(".otf") ? ".otf" : ".ttf";
-                      File out = new File(dir, "fx_" + Integer.toHexString((apk + "|" + entry).hashCode())
-                              + "_" + (src.lastModified() / 1000) + ext);
-                      if (!out.exists() || out.length() == 0) {
-                          try (ZipFile zip = new ZipFile(src)) {
-                              ZipEntry ze = zip.getEntry(entry);
-                              if (ze == null) return fail("entry not found in apk: " + entry);
-                              File tmp = new File(dir, out.getName() + "." + android.os.Process.myPid() + ".tmp");
-                              try (InputStream in = zip.getInputStream(ze); OutputStream os = new FileOutputStream(tmp)) {
-                                  byte[] buf = new byte[16384];
-                                  int n;
-                                  while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
-                              }
-                              if (!tmp.renameTo(out)) {
-                                  tmp.delete();
-                                  if (!out.exists()) return fail("could not write cache file");
-                              }
-                          }
-                      }
-                      Typeface tf;
-                      if (mode == 2) {
-                          tf = new Typeface.Builder(out).build();
-                      } else if (mode == 3) {
-                          android.graphics.fonts.Font font = new android.graphics.fonts.Font.Builder(out).build();
-                          android.graphics.fonts.FontFamily fam = new android.graphics.fonts.FontFamily.Builder(font).build();
-                          tf = new Typeface.CustomFallbackBuilder(fam).setSystemFallback("sans-serif").build();
-                      } else if (mode == 4) {
-                          try (java.io.FileInputStream fin = new java.io.FileInputStream(out)) {
-                              tf = new Typeface.Builder(fin.getFD()).build();
-                          }
-                      } else {
-                          tf = Typeface.createFromFile(out);
-                      }
-                      // createFromFile silently hands back the default font when the file is not a valid font
-                      if (tf == null || tf == Typeface.DEFAULT) {
-                          out.delete();
-                          return fail("not a valid font file: " + entry);
-                      }
-                      return tf;
-                  } catch (Throwable t) {
-                      return fail(String.valueOf(t));
-                  }
-              }
-          }
-          EOF_F
-          cat > 'app/src/main/java/com/fontora/app/FontHook.java' <<'EOF_F'
-          package com.fontora.app;
-
-          import android.app.Application;
           import android.content.ContentResolver;
           import android.content.Context;
-          import android.graphics.Paint;
-          import android.graphics.Typeface;
+          import android.database.ContentObserver;
+          import android.graphics.Color;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.provider.Settings;
-          import android.widget.TextView;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.WindowManager;
+          import android.widget.FrameLayout;
 
-          import java.io.File;
-          import java.util.HashMap;
-          import java.util.IdentityHashMap;
-          import java.util.Locale;
-          import java.util.Map;
+          import java.util.ArrayList;
+          import java.util.WeakHashMap;
 
+          import de.robv.android.xposed.IXposedHookLoadPackage;
           import de.robv.android.xposed.XC_MethodHook;
           import de.robv.android.xposed.XposedBridge;
           import de.robv.android.xposed.XposedHelpers;
           import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-          // The font is applied ONLY inside processes of the apps that are ticked in this module's LSPosed scope.
-          // Nothing is written to the system: the system font (default or custom) is never touched,
-          // every change below lives only in the memory of the scoped app's own process.
-          // Two fonts: regular (weights 100-500) and bold (weights 600-900).
-          // Three layers are applied so Samsung's own font code cannot undo the change:
-          //   1) Typeface statics / system font map / default typeface
-          //   2) Typeface.create / defaultFromStyle hooks
-          //   3) TextView.setTypeface and Paint.setTypeface hooks (swap system fonts for ours at the view level)
-          final class FontHook {
-              // the only apps the font is ever applied to (they must also be ticked in the module's LSPosed scope)
-              private static final java.util.Set<String> ALLOWED = new java.util.HashSet<>(java.util.Arrays.asList(
-                      "com.snapchat.android",
-                      "com.zhiliaoapp.musically", "com.ss.android.ugc.trill",
-                      "com.google.android.googlequicksearchbox",
-                      "com.android.chrome",
-                      "com.google.android.apps.photos",
-                      "com.google.android.gm",
-                      "com.google.android.apps.classroom",
-                      "com.google.android.apps.docs"));
+          public class Hook implements IXposedHookLoadPackage {
+              static final String[] KEYS = {"sbb_on", "sbb_radius", "sbb_height", "sbb_grad", "sbb_steps", "sbb_tint"};
+              static final WeakHashMap<ViewGroup, Ctl> CTLS = new WeakHashMap<>();
 
-              private static boolean done;
-              // fixed split: 100-500 use the regular font, 600-900 use the bold font
-              private static final int minWeight = 600;
-              private static Typeface reg, bold, regItalic, boldItalic;
-              // original system typeface -> our replacement
-              private static final Map<Typeface, Typeface> sys = new IdentityHashMap<>();
+              @Override
+              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam p) {
+                  if (!p.packageName.equals("com.android.systemui")) return;
+                  try {
+                      final Class<?> cls = XposedHelpers.findClass("com.android.systemui.statusbar.phone.PhoneStatusBarView", p.classLoader);
+                      XposedHelpers.findAndHookMethod(cls, "onAttachedToWindow", new XC_MethodHook() {
+                          @Override
+                          protected void afterHookedMethod(MethodHookParam param) {
+                              try {
+                                  Object o = param.thisObject;
+                                  if (!cls.isInstance(o) || !(o instanceof ViewGroup)) return;
+                                  attach((ViewGroup) o);
+                              } catch (Throwable t) {
+                                  XposedBridge.log("StatusBlur attach: " + t);
+                              }
+                          }
+                      });
+                  } catch (Throwable t) {
+                      XposedBridge.log("StatusBlur hook failed: " + t);
+                  }
+              }
 
-              static void install(XC_LoadPackage.LoadPackageParam p) {
-                  if (!ALLOWED.contains(p.packageName)) return;
-                  XposedBridge.log("Fontora 3.0: module loaded in " + p.packageName + " (first=" + p.isFirstApplication + ")");
-                  if (!p.isFirstApplication || p.appInfo == null) return;
-                  final String pkg = p.packageName;
-                  XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
-                      @Override
-                      protected void afterHookedMethod(MethodHookParam param) {
-                          if (done) return;
-                          done = true;
+              static void attach(ViewGroup bar) {
+                  Ctl c = CTLS.get(bar);
+                  if (c != null) { c.schedule(); return; }
+                  c = new Ctl(bar);
+                  CTLS.put(bar, c);
+                  c.start();
+              }
+
+              static final class Ctl {
+                  final ViewGroup bar;
+                  final Handler h = new Handler(Looper.getMainLooper());
+                  final ArrayList<View> layers = new ArrayList<>();
+                  final ArrayList<Object> blurs = new ArrayList<>();
+                  final Runnable job = this::apply;
+                  View tintView;
+                  int lastH = -1;
+                  boolean winApplied = false;
+                  String lastStatus = "";
+
+                  Ctl(ViewGroup bar) { this.bar = bar; }
+
+                  void start() {
+                      ContentResolver cr = bar.getContext().getContentResolver();
+                      ContentObserver observer = new ContentObserver(h) {
+                          @Override
+                          public void onChange(boolean selfChange) { schedule(); }
+                      };
+                      for (String k : KEYS) cr.registerContentObserver(Settings.Global.getUriFor(k), false, observer);
+                      bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+                          if (b - t != lastH) schedule();
+                      });
+                      bar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                          @Override public void onViewAttachedToWindow(View v) { schedule(); }
+                          @Override public void onViewDetachedFromWindow(View v) { clearLayers(); winApplied = false; lastH = -1; }
+                      });
+                      schedule();
+                  }
+
+                  void schedule() {
+                      h.removeCallbacks(job);
+                      h.postDelayed(job, 25);
+                  }
+
+                  static int gi(ContentResolver cr, String k, int d) {
+                      try { return Settings.Global.getInt(cr, k, d); } catch (Throwable t) { return d; }
+                  }
+
+                  static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
+
+                  void apply() {
+                      ContentResolver cr = bar.getContext().getContentResolver();
+                      try {
+                          if (!bar.isAttachedToWindow()) return;
+                          int on = gi(cr, "sbb_on", 1);
+                          int radiusDp = clamp(gi(cr, "sbb_radius", 20), 0, 100);
+                          int heightPct = clamp(gi(cr, "sbb_height", 100), 10, 100);
+                          int gradPct = clamp(gi(cr, "sbb_grad", 70), 0, 100);
+                          int steps = clamp(gi(cr, "sbb_steps", 8), 2, 14);
+                          int tintPct = clamp(gi(cr, "sbb_tint", 0), 0, 80);
+                          int barH = bar.getHeight();
+                          if (on == 0 || radiusDp == 0) {
+                              clearLayers();
+                              clearWindowBlur();
+                              lastH = barH;
+                              status(cr, "off");
+                              return;
+                          }
+                          if (barH <= 0) return;
+                          lastH = barH;
+                          float d = bar.getResources().getDisplayMetrics().density;
+                          float total = radiusDp * d;
+                          int H = Math.max(1, Math.round(barH * heightPct / 100f));
+                          String err = "";
+                          boolean ok = false;
                           try {
-                              run((Application) param.thisObject, pkg);
+                              ok = stack(H, total, gradPct / 100f, steps, tintPct);
                           } catch (Throwable t) {
-                              XposedBridge.log("Fontora: " + pkg + " failed: " + t);
+                              err = t.toString();
+                              XposedBridge.log("StatusBlur stack failed: " + t);
                           }
-                      }
-                  });
-              }
-
-              private static Typeface loadSetting(ContentResolver cr, File dir, String pkg, String key) {
-                  String spec = Settings.Global.getString(cr, key);
-                  if (spec == null || spec.equals("none")) return null;
-                  FontFile.mode = Settings.Global.getInt(cr, Keys.MODE, 1);
-                  Typeface t = FontFile.load(dir, spec);
-                  if (t == null) XposedBridge.log("Fontora: " + pkg + " cannot load " + key + ": " + FontFile.error);
-                  return t;
-              }
-
-              private static boolean reportedMeasure, reportedDraw;
-
-              // diagnostic: shows a message on the screen of the app being hooked (no log reading needed)
-              private static void toast(final Context c, final String m) {
-                  try {
-                      new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                          String info = " | crossBlur=" + crossBlur() + " | sdk=" + Build.VERSION.SDK_INT + " | barH=" + barH + "px";
+                          if (ok) {
+                              clearWindowBlur();
+                              status(cr, "stack: " + steps + " layers, H=" + H + "px" + info);
+                              return;
+                          }
+                          clearLayers();
                           try {
-                              android.widget.Toast.makeText(c, "Fontora: " + m, android.widget.Toast.LENGTH_LONG).show();
-                          } catch (Throwable ignored) { }
-                      });
-                  } catch (Throwable ignored) { }
-              }
-
-              private static void run(Application app, String pkg) {
-                  ContentResolver cr = app.getContentResolver();
-                  if (Settings.Global.getInt(cr, Keys.ON, 0) != 1) {
-                      XposedBridge.log("Fontora: " + pkg + " switch is OFF (fx_on != 1)");
-                      toast(app, "المفتاح مطفأ (fx_on != 1)");
-                      return;
+                              ok = windowBlur(Math.round(total));
+                          } catch (Throwable t) {
+                              err += " / " + t;
+                              XposedBridge.log("StatusBlur window failed: " + t);
+                          }
+                          status(cr, ok ? "window (fallback, no gradient): stack failed: " + err + info
+                                        : "FAIL: " + err + info);
+                      } catch (Throwable t) {
+                          XposedBridge.log("StatusBlur apply: " + t);
+                          status(cr, "ERROR: " + t);
+                      }
                   }
-                  File dir = app.getCacheDir();
-                  Typeface r = loadSetting(cr, dir, pkg, Keys.REG);
-                  Typeface b = loadSetting(cr, dir, pkg, Keys.BOLD);
-                  if (r == null && b == null) {
-                      XposedBridge.log("Fontora: " + pkg + " no font could be loaded");
-                      toast(app, "تعذّر تحميل الخط: " + FontFile.error);
-                      return;
+
+                  boolean crossBlur() {
+                      try {
+                          WindowManager wm = (WindowManager) bar.getContext().getSystemService(Context.WINDOW_SERVICE);
+                          return wm.isCrossWindowBlurEnabled();
+                      } catch (Throwable t) {
+                          return false;
+                      }
                   }
-                  if (r == null) r = Typeface.DEFAULT;
-                  if (b == null) b = (r == Typeface.DEFAULT) ? Typeface.DEFAULT_BOLD : Typeface.create(r, Typeface.BOLD);
-                  reg = r;
-                  bold = b;
-                  regItalic = Typeface.create(r, Typeface.ITALIC);
-                  boldItalic = Typeface.create(b, Typeface.ITALIC);
-                  collectSystem();
-                  applyStatics();
-                  hookLoaders();
-                  hookCreate();
-                  hookViews();
-                  hookEnforce();
-                  XposedBridge.log("Fontora: applied in " + pkg + " (system fonts seen: " + sys.size()
-                          + ", default now: " + Typeface.DEFAULT + ")");
-                  toast(app, "1) طُبّق في " + pkg + " | خطوط نظام ملتقطة: " + sys.size()
-                          + " | الافتراضي صار خطي: " + (Typeface.DEFAULT == reg) + " | طريقة التحميل: " + FontFile.mode);
-              }
 
-              // ---------- helpers ----------
-              private static int threshold() { return minWeight; }
-
-              // Android weights: 100 thin, 200 extra-light, 300 light, 400 regular, 500 medium,
-              // 600 semi-bold, 700 bold, 800 extra-bold, 900 black
-              private static int nameWeight(String k) {
-                  if (k.contains("thin") || k.contains("hairline")) return 100;
-                  if (k.contains("extralight") || k.contains("extra-light") || k.contains("ultralight")) return 200;
-                  if (k.contains("light")) return 300;
-                  if (k.contains("medium")) return 500;
-                  if (k.contains("semibold") || k.contains("semi-bold") || k.contains("demibold")) return 600;
-                  if (k.contains("extrabold") || k.contains("extra-bold") || k.contains("ultrabold")) return 800;
-                  if (k.contains("bold")) return 700;
-                  if (k.contains("black") || k.contains("heavy")) return 900;
-                  return 400;
-              }
-
-              private static boolean heavyName(String k) {
-                  return nameWeight(k) >= minWeight;
-              }
-
-              // weight asked through font variation settings, e.g. 'wght' 700 (-1 if none)
-              private static int variationWeight(String s) {
-                  java.util.regex.Matcher m = java.util.regex.Pattern.compile("wght['\"]?\\s*[=:]?\\s*(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(s);
-                  return m.find() ? Integer.parseInt(m.group(1)) : -1;
-              }
-
-              private static boolean uiName(String k) {
-                  if (k == null) return false;
-                  k = k.toLowerCase(Locale.ROOT);
-                  if (k.contains("mono") || k.contains("emoji") || k.contains("cursive") || k.contains("casual")) return false;
-                  return k.startsWith("sans-serif") || k.startsWith("sec") || k.startsWith("roboto")
-                          || k.startsWith("google-sans") || k.startsWith("samsung");
-              }
-
-              private static Typeface target(boolean heavy, boolean italic) {
-                  return heavy ? (italic ? boldItalic : bold) : (italic ? regItalic : reg);
-              }
-
-              private static boolean isOurs(Typeface t) {
-                  return t == reg || t == bold || t == regItalic || t == boldItalic;
-              }
-
-              private static void putSys(Typeface t) {
-                  if (t == null || isOurs(t)) return;
-                  Typeface prev = sys.get(t);
-                  if (prev == bold || prev == boldItalic) return;
-                  boolean heavy = t.isBold() || t.getWeight() >= threshold();
-                  sys.put(t, target(heavy, t.isItalic()));
-              }
-
-              // remembers every original system typeface (before anything is replaced)
-              @SuppressWarnings("unchecked")
-              private static void collectSystem() {
-                  putSys(Typeface.DEFAULT);
-                  putSys(Typeface.DEFAULT_BOLD);
-                  putSys(Typeface.SANS_SERIF);
-                  try {
-                      Typeface[] d = (Typeface[]) XposedHelpers.getStaticObjectField(Typeface.class, "sDefaults");
-                      if (d != null) for (Typeface t : d) putSys(t);
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora sDefaults read: " + t);
+                  void status(ContentResolver cr, String s) {
+                      if (s.equals(lastStatus)) return;
+                      lastStatus = s;
+                      try { Settings.Global.putString(cr, "sbb_status", s); } catch (Throwable ignored) { }
                   }
-                  try {
-                      Map<String, Typeface> map = (Map<String, Typeface>) XposedHelpers.getStaticObjectField(Typeface.class, "sSystemFontMap");
-                      if (map != null) {
-                          for (Map.Entry<String, Typeface> e : new HashMap<>(map).entrySet()) {
-                              if (uiName(e.getKey())) putSys(e.getValue());
+
+                  // layers stacked on top of each other: each one blurs what is behind it, so the blur adds up
+                  // near the top and falls off toward the bottom (progressive blur like iOS)
+                  boolean stack(int H, float total, float g, int N, int tintPct) throws Throwable {
+                      if (!(bar instanceof FrameLayout)) throw new IllegalStateException("bar is " + bar.getClass().getName());
+                      Object vri = XposedHelpers.callMethod(bar, "getViewRootImpl");
+                      if (vri == null) throw new IllegalStateException("no ViewRootImpl");
+                      if (layers.size() != N) {
+                          clearLayers();
+                          for (int m = 1; m <= N; m++) {
+                              Object dr = XposedHelpers.callMethod(vri, "createBackgroundBlurDrawable");
+                              if (dr == null) throw new IllegalStateException("createBackgroundBlurDrawable returned null");
+                              View v = new View(bar.getContext());
+                              v.setBackground((Drawable) dr);
+                              v.setClickable(false);
+                              v.setFocusable(false);
+                              v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                              bar.addView(v, 0, new FrameLayout.LayoutParams(-1, 1, Gravity.TOP));
+                              layers.add(v);
+                              blurs.add(dr);
                           }
                       }
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora sSystemFontMap read: " + t);
-                  }
-              }
-
-              @SuppressWarnings("unchecked")
-              private static void applyStatics() {
-                  setStatic("DEFAULT", reg);
-                  setStatic("DEFAULT_BOLD", bold);
-                  setStatic("SANS_SERIF", reg);
-                  try {
-                      Typeface[] d = (Typeface[]) XposedHelpers.getStaticObjectField(Typeface.class, "sDefaults");
-                      if (d != null && d.length >= 4) {
-                          d[0] = reg;
-                          d[1] = bold;
-                          d[2] = regItalic;
-                          d[3] = boldItalic;
+                      for (int m = 1; m <= N; m++) {
+                          // layer m covers the strip where at least m layers overlap
+                          float r = (m == 1) ? 0.5f * total / N : (total / N) * (float) Math.sqrt(2 * m - 2);
+                          int hm = Math.max(1, Math.round(H * ((1f - g) + g * (N - m + 1) / (float) N)));
+                          XposedHelpers.callMethod(blurs.get(m - 1), "setBlurRadius", Math.max(1, Math.round(r)));
+                          View v = layers.get(m - 1);
+                          FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
+                          if (lp.height != hm) { lp.height = hm; v.setLayoutParams(lp); }
                       }
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora sDefaults: " + t);
-                  }
-                  try {
-                      Map<String, Typeface> map = (Map<String, Typeface>) XposedHelpers.getStaticObjectField(Typeface.class, "sSystemFontMap");
-                      if (map != null) {
-                          Map<String, Typeface> copy = new HashMap<>(map);
-                          for (Map.Entry<String, Typeface> e : copy.entrySet()) {
-                              if (!uiName(e.getKey())) continue;
-                              Typeface m = sys.get(e.getValue());
-                              if (m != null) e.setValue(m);
-                          }
-                          try {
-                              map.putAll(copy);
-                          } catch (UnsupportedOperationException e) {
-                              XposedHelpers.setStaticObjectField(Typeface.class, "sSystemFontMap", copy);
-                          }
+                      if (tintView != null) { bar.removeView(tintView); tintView = null; }
+                      if (tintPct > 0) {
+                          tintView = new View(bar.getContext());
+                          int a = Math.round(255f * tintPct / 100f);
+                          GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                                  new int[]{Color.argb(a, 0, 0, 0), Color.argb(0, 0, 0, 0)});
+                          tintView.setBackground(gd);
+                          tintView.setClickable(false);
+                          tintView.setFocusable(false);
+                          tintView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                          bar.addView(tintView, layers.size(), new FrameLayout.LayoutParams(-1, H, Gravity.TOP));
                       }
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora sSystemFontMap: " + t);
+                      return true;
                   }
-                  try {
-                      XposedHelpers.callStaticMethod(Typeface.class, "setDefault", reg);
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora setDefault: " + t);
-                  }
-              }
 
-              private static void setStatic(String name, Typeface v) {
-                  try {
-                      XposedHelpers.setStaticObjectField(Typeface.class, name, v);
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora " + name + ": " + t);
+                  void clearLayers() {
+                      try {
+                          for (View v : layers) bar.removeView(v);
+                          if (tintView != null) bar.removeView(tintView);
+                      } catch (Throwable ignored) { }
+                      layers.clear();
+                      blurs.clear();
+                      tintView = null;
                   }
-              }
 
-              // Fonts the app loaded itself from a file/asset whose name looks like an icon/symbol font: never replaced
-              private static final Map<Typeface, Boolean> keep = new IdentityHashMap<>();
+                  // fallback: blur behind the whole status bar window (uniform, no gradient)
+                  boolean windowBlur(int radiusPx) {
+                      View root = bar.getRootView();
+                      ViewGroup.LayoutParams lp = root.getLayoutParams();
+                      if (!(lp instanceof WindowManager.LayoutParams)) throw new IllegalStateException("root params: " + lp);
+                      WindowManager.LayoutParams w = (WindowManager.LayoutParams) lp;
+                      w.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+                      w.setBlurBehindRadius(Math.max(1, radiusPx));
+                      WindowManager wm = (WindowManager) bar.getContext().getSystemService(Context.WINDOW_SERVICE);
+                      wm.updateViewLayout(root, w);
+                      winApplied = true;
+                      return true;
+                  }
 
-              private static boolean heavyOf(Typeface tf) {
-                  if (tf == null) return false;
-                  if (isOurs(tf)) return tf == bold || tf == boldItalic;
-                  Typeface m = sys.get(tf);
-                  if (m != null) return m == bold || m == boldItalic;
-                  return tf.isBold() || tf.getWeight() >= threshold();
-              }
-
-              private static boolean italicOf(Typeface tf) {
-                  if (tf == null) return false;
-                  if (isOurs(tf)) return tf == regItalic || tf == boldItalic;
-                  Typeface m = sys.get(tf);
-                  if (m != null) return m == regItalic || m == boldItalic;
-                  return tf.isItalic();
-              }
-
-              // Every font used inside these few apps is replaced (system fonts AND fonts embedded in the app such as
-              // Google Sans), except icon/symbol fonts. Weight and italic of the original decide regular or bold.
-              private static Typeface remap(Typeface tf, int style) {
-                  if (tf != null && keep.containsKey(tf)) return null;
-                  boolean heavy = (style & Typeface.BOLD) != 0 || heavyOf(tf);
-                  boolean italic = (style & Typeface.ITALIC) != 0 || italicOf(tf);
-                  return target(heavy, italic);
-              }
-
-              private static Typeface remapWeight(Typeface tf, int weight, boolean italicArg) {
-                  if (tf != null && keep.containsKey(tf)) return null;
-                  boolean heavy = weight >= threshold() || heavyOf(tf);
-                  boolean italic = italicArg || italicOf(tf);
-                  return target(heavy, italic);
-              }
-
-              private static boolean iconName(String n) {
-                  if (n == null) return false;
-                  n = n.toLowerCase(Locale.ROOT);
-                  return n.contains("icon") || n.contains("symbol") || n.contains("glyph") || n.contains("awesome")
-                          || n.contains("emoji") || n.contains("material") || n.contains("dingbat");
-              }
-
-              // ---------- remember icon fonts loaded by the app ----------
-              private static void hookLoaders() {
-                  XC_MethodHook mark = new XC_MethodHook() {
-                      @Override
-                      protected void afterHookedMethod(MethodHookParam param) {
-                          try {
-                              Object r = param.getResult();
-                              if (!(r instanceof Typeface)) return;
-                              Object a = param.args[param.args.length - 1];
-                              if (iconName(String.valueOf(a))) keep.put((Typeface) r, Boolean.TRUE);
-                          } catch (Throwable ignored) { }
-                      }
-                  };
-                  try {
-                      XposedHelpers.findAndHookMethod(Typeface.class, "createFromAsset", android.content.res.AssetManager.class, String.class, mark);
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook createFromAsset: " + t);
-                  }
-                  try {
-                      XposedHelpers.findAndHookMethod(Typeface.class, "createFromFile", String.class, mark);
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook createFromFile(String): " + t);
-                  }
-                  try {
-                      XposedHelpers.findAndHookMethod(Typeface.class, "createFromFile", File.class, mark);
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook createFromFile(File): " + t);
-                  }
-              }
-
-              // ---------- layer 2: Typeface factory methods ----------
-              private static void hookCreate() {
-                  try {
-                      XposedHelpers.findAndHookMethod(Typeface.class, "create", String.class, int.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  String fam = (String) param.args[0];
-                                  int style = (Integer) param.args[1];
-                                  String k = fam == null ? "sans-serif" : fam.toLowerCase(Locale.ROOT);
-                                  if (!uiName(k)) return;
-                                  param.setResult(target((style & Typeface.BOLD) != 0 || heavyName(k),
-                                          (style & Typeface.ITALIC) != 0 || k.contains("italic")));
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook create(String): " + t);
-                  }
-                  try {
-                      XposedHelpers.findAndHookMethod(Typeface.class, "create", Typeface.class, int.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  Typeface m = remap((Typeface) param.args[0], (Integer) param.args[1]);
-                                  if (m != null) param.setResult(m);
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook create(Typeface,int): " + t);
-                  }
-                  try {
-                      XposedHelpers.findAndHookMethod(Typeface.class, "create", Typeface.class, int.class, boolean.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  Typeface m = remapWeight((Typeface) param.args[0], (Integer) param.args[1], (Boolean) param.args[2]);
-                                  if (m != null) param.setResult(m);
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook create(Typeface,int,boolean): " + t);
-                  }
-                  try {
-                      XposedHelpers.findAndHookMethod(Typeface.class, "defaultFromStyle", int.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  param.setResult(remap(null, (Integer) param.args[0]));
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook defaultFromStyle: " + t);
-                  }
-              }
-
-              // ---------- layer 4: enforcement, for custom system fonts (Samsung flip fonts) ----------
-              // A custom system font is applied by Samsung's code at its own moments (after Application.attach, when an
-              // activity starts, even while a view is measured), and it can overwrite what we set. So we re-apply our
-              // statics whenever an activity starts, and every TextView is checked right before it is measured.
-              private static void reassert() {
-                  try {
-                      if (Typeface.DEFAULT != reg) {
-                          collectSystem();
-                          applyStatics();
-                      }
-                  } catch (Throwable ignored) { }
-              }
-
-              private static void hookEnforce() {
-                  try {
-                      XposedHelpers.findAndHookMethod(android.app.Activity.class, "onCreate", android.os.Bundle.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              reassert();
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook Activity.onCreate: " + t);
-                  }
-                  try {
-                      XposedHelpers.findAndHookMethod(TextView.class, "onMeasure", int.class, int.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  TextView tv = (TextView) param.thisObject;
-                                  Typeface cur = tv.getTypeface();
-                                  if (cur != null && isOurs(cur)) return;
-                                  Typeface m = remap(cur, 0);
-                                  if (m != null && m != cur) tv.setTypeface(m);
-                                  if (!reportedMeasure) {
-                                      reportedMeasure = true;
-                                      toast(tv.getContext(), "2) أول نص: كان وزنه " + (cur == null ? -1 : cur.getWeight())
-                                              + " | بعد التبديل صار خطي: " + isOurs(tv.getTypeface())
-                                              + " | بدّلت: " + (m != null));
-                                  }
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook TextView.onMeasure: " + t);
-                  }
-                  try {
-                      XposedHelpers.findAndHookMethod(TextView.class, "onDraw", android.graphics.Canvas.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  if (reportedDraw) return;
-                                  reportedDraw = true;
-                                  TextView tv = (TextView) param.thisObject;
-                                  toast(tv.getContext(), "3) عند الرسم: خط النص خطي: " + isOurs(tv.getTypeface())
-                                          + " | خط الرسم خطي: " + isOurs(tv.getPaint().getTypeface()));
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook TextView.onDraw: " + t);
-                  }
-              }
-
-              // ---------- layer 3: views and paints ----------
-              private static void hookViews() {
-                  try {
-                      XposedHelpers.findAndHookMethod(TextView.class, "setTypeface", Typeface.class, int.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  Typeface m = remap((Typeface) param.args[0], (Integer) param.args[1]);
-                                  if (m != null) {
-                                      param.args[0] = m;
-                                      param.args[1] = 0; // our bold file is real bold: no synthetic bold/italic on top
-                                  }
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook TextView.setTypeface(Typeface,int): " + t);
-                  }
-                  try {
-                      XposedHelpers.findAndHookMethod(TextView.class, "setTypeface", Typeface.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  Typeface m = remap((Typeface) param.args[0], 0);
-                                  if (m != null) param.args[0] = m;
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook TextView.setTypeface(Typeface): " + t);
-                  }
-                  try {
-                      XposedHelpers.findAndHookMethod(Paint.class, "setTypeface", Typeface.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  Typeface t = (Typeface) param.args[0];
-                                  if (t == null || isOurs(t)) return;
-                                  Typeface m = remap(t, 0);
-                                  if (m != null) param.args[0] = m;
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook Paint.setTypeface: " + t);
-                  }
-                  // heavy text asked through the variable-font weight axis (Samsung and Compose do this)
-                  try {
-                      XposedHelpers.findAndHookMethod(Paint.class, "setFontVariationSettings", String.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  String s = (String) param.args[0];
-                                  if (s == null) return;
-                                  int w = variationWeight(s);
-                                  if (w < 0) return;
-                                  Paint p = (Paint) param.thisObject;
-                                  Typeface cur = p.getTypeface();
-                                  if (cur != null && keep.containsKey(cur)) return;
-                                  p.setTypeface(target(w >= threshold(), italicOf(cur)));
-                                  param.setResult(true);
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook Paint.setFontVariationSettings: " + t);
-                  }
-                  // apps that fake bold on a paint: give them the real bold font instead
-                  try {
-                      XposedHelpers.findAndHookMethod(Paint.class, "setFakeBoldText", boolean.class, new XC_MethodHook() {
-                          @Override
-                          protected void beforeHookedMethod(MethodHookParam param) {
-                              try {
-                                  if (!(Boolean) param.args[0]) return;
-                                  Paint p = (Paint) param.thisObject;
-                                  Typeface cur = p.getTypeface();
-                                  if (cur != null && keep.containsKey(cur)) return;
-                                  p.setTypeface(target(true, italicOf(cur)));
-                                  param.args[0] = false;
-                              } catch (Throwable ignored) { }
-                          }
-                      });
-                  } catch (Throwable t) {
-                      XposedBridge.log("Fontora hook Paint.setFakeBoldText: " + t);
+                  void clearWindowBlur() {
+                      if (!winApplied) return;
+                      winApplied = false;
+                      try {
+                          View root = bar.getRootView();
+                          ViewGroup.LayoutParams lp = root.getLayoutParams();
+                          if (!(lp instanceof WindowManager.LayoutParams)) return;
+                          WindowManager.LayoutParams w = (WindowManager.LayoutParams) lp;
+                          w.flags &= ~WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+                          w.setBlurBehindRadius(0);
+                          ((WindowManager) bar.getContext().getSystemService(Context.WINDOW_SERVICE)).updateViewLayout(root, w);
+                      } catch (Throwable ignored) { }
                   }
               }
           }
           EOF_F
-          cat > 'app/src/main/java/com/fontora/app/MainActivity.java' <<'EOF_F'
-          package com.fontora.app;
+          cat > 'app/src/main/java/com/my/statusblur/MainActivity.java' <<'EOF_F'
+          package com.my.statusblur;
 
           import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.content.pm.ApplicationInfo;
-          import android.content.pm.PackageManager;
-          import android.graphics.Typeface;
           import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
           import android.provider.Settings;
+          import android.view.Gravity;
+          import android.view.WindowManager;
           import android.widget.Button;
+          import android.widget.CompoundButton;
           import android.widget.LinearLayout;
           import android.widget.ScrollView;
+          import android.widget.SeekBar;
           import android.widget.Switch;
           import android.widget.TextView;
           import android.widget.Toast;
 
+          import java.io.OutputStream;
           import java.util.ArrayList;
-          import java.util.Collections;
-          import java.util.Enumeration;
-          import java.util.List;
-          import java.util.zip.ZipEntry;
-          import java.util.zip.ZipFile;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
 
           public class MainActivity extends Activity {
-              private static class FontApk {
-                  String label, pkg, path;
-                  List<String> files = new ArrayList<>();
-                  boolean fontish() { return (pkg + " " + label).toLowerCase().contains("font"); }
+              static final class P {
+                  final String key, label, unit;
+                  final int min, max, def;
+                  P(String key, String label, String unit, int min, int max, int def) {
+                      this.key = key; this.label = label; this.unit = unit; this.min = min; this.max = max; this.def = def;
+                  }
               }
 
-              private List<FontApk> scanned;
-              private TextView preview;
+              static final P[] PS = {
+                  new P("sbb_radius", "شدة الطمس", " dp", 0, 60, 20),
+                  new P("sbb_height", "الارتفاع (من ارتفاع الشريط)", " %", 10, 100, 100),
+                  new P("sbb_grad", "التدرّج (نعومة التلاشي للأسفل)", " %", 0, 100, 70),
+                  new P("sbb_steps", "جودة التدرّج (عدد الطبقات)", "", 3, 12, 8),
+                  new P("sbb_tint", "تظليل أسود خفيف", " %", 0, 60, 0),
+              };
+
+              private final ExecutorService io = Executors.newSingleThreadExecutor();
+              private final Handler ui = new Handler(Looper.getMainLooper());
+              private final ArrayList<SeekBar> bars = new ArrayList<>();
+              private final ArrayList<TextView> labels = new ArrayList<>();
+              private Switch sw;
+              private TextView status;
+              private Process su;
+              private OutputStream suOut;
+              private boolean silent;
+
+              private final Runnable refresh = new Runnable() {
+                  @Override public void run() {
+                      showStatus();
+                      ui.postDelayed(this, 1500);
+                  }
+              };
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+                  ScrollView scroll = new ScrollView(this);
                   LinearLayout box = new LinearLayout(this);
                   box.setOrientation(LinearLayout.VERTICAL);
-                  box.setPadding(48, 200, 48, 48);
-
-                  TextView head = new TextView(this);
-                  head.setTextSize(24);
-                  head.setPadding(0, 0, 0, 16);
-                  head.setText("Fontora 3.2");
-                  box.addView(head);
-
-                  Switch on = new Switch(this);
-                  on.setText("تفعيل تغيير الخط");
-                  on.setTextSize(18);
-                  on.setPadding(0, 16, 0, 16);
-                  on.setChecked(read(Keys.ON, 0) == 1);
-                  on.setOnCheckedChangeListener((b, checked) -> save(Keys.ON, checked ? 1 : 0));
-                  box.addView(on);
-
-                  TextView weights = new TextView(this);
-                  weights.setTextSize(14);
-                  weights.setPadding(0, 8, 0, 16);
-                  weights.setText("الأوزان 100 إلى 500 تستخدم الخط العادي، و600 إلى 900 تستخدم الخط العريض.");
-                  box.addView(weights);
-
-                  section(box, "الخطوط");
-                  picker(box, "الخط العادي (100 - 500)", Keys.REG);
-                  picker(box, "الخط السميك (600 - 900)", Keys.BOLD);
-
-                  final int[] cur = {read(Keys.MODE, 1)};
-                  Button modeBtn = new Button(this);
-                  modeBtn.setAllCaps(false);
-                  modeBtn.setText("طريقة تحميل الخط: " + cur[0] + " (اضغط للتبديل بين 1 و4)");
-                  modeBtn.setOnClickListener(v -> {
-                      cur[0] = cur[0] % 4 + 1;
-                      save(Keys.MODE, cur[0]);
-                      modeBtn.setText("طريقة تحميل الخط: " + cur[0] + " (اضغط للتبديل بين 1 و4)");
-                  });
-                  box.addView(modeBtn);
-
-                  section(box, "معاينة آخر خط تم اختياره");
-                  preview = new TextView(this);
-                  preview.setTextSize(24);
-                  preview.setPadding(0, 8, 0, 8);
-                  preview.setText("أبجد هوز حطي كلمن سعفص\nThe quick brown fox 0123456789");
-                  box.addView(preview);
-
-                  TextView hint = new TextView(this);
-                  hint.setTextSize(14);
-                  hint.setPadding(0, 24, 0, 24);
-                  hint.setText("الخط يُطبَّق فقط على التطبيقات التي تحددها في نطاق (Scope) هذه الوحدة داخل LSPosed. خط النظام (الافتراضي أو المثبت يدويا) لا يُمس ولا يتغير في أي تطبيق غير محدد. بعد إضافة تطبيق إلى النطاق أو تغيير الخط: أوقف التطبيق إجباريا ثم افتحه، أو أعد تشغيل الهاتف. اضغط مطولا على زر لمسح اختياره.");
-                  box.addView(hint);
-
-                  Button rescan = new Button(this);
-                  rescan.setText("إعادة فحص تطبيقات الخطوط");
-                  rescan.setOnClickListener(b -> {
-                      scanned = null;
-                      Toast.makeText(this, "سيُعاد الفحص عند اختيار الخط", Toast.LENGTH_SHORT).show();
-                  });
-                  box.addView(rescan);
-
-                  Button restart = new Button(this);
-                  restart.setText("إعادة تشغيل واجهة النظام (SystemUI)");
-                  restart.setOnClickListener(b -> run("pkill -f 'com.android.system[u]i'", false));
-                  box.addView(restart);
-
-                  Button reboot = new Button(this);
-                  reboot.setText("إعادة تشغيل الهاتف");
-                  reboot.setOnClickListener(b -> new AlertDialog.Builder(this)
-                          .setTitle("إعادة تشغيل الهاتف؟")
-                          .setPositiveButton("نعم", (d, w) -> run("reboot", false))
-                          .setNegativeButton("إلغاء", null)
-                          .show());
-                  box.addView(reboot);
-
-                  section(box, "تطبيقات الخط في LSPosed");
-                  scopeStatus = new TextView(this);
-                  scopeStatus.setTextSize(15);
-                  scopeStatus.setPadding(0, 0, 0, 16);
-                  box.addView(scopeStatus);
-
-                  Button addBtn = new Button(this);
-                  addBtn.setText("إضافة التطبيقات إلى LSPosed");
-                  addBtn.setOnClickListener(b -> scopeRun("add"));
-                  box.addView(addBtn);
-
-                  Button checkBtn = new Button(this);
-                  checkBtn.setText("تحقق من الإضافة");
-                  checkBtn.setOnClickListener(b -> scopeRun("check"));
-                  box.addView(checkBtn);
-
-                  ScrollView scroll = new ScrollView(this);
+                  box.setPadding(48, 160, 48, 96);
                   scroll.addView(box);
-                  setContentView(scroll);
-                  scopeRun("check");
-              }
 
-              private TextView scopeStatus;
+                  status = new TextView(this);
+                  status.setTextSize(13);
+                  status.setPadding(0, 0, 0, 32);
+                  box.addView(status);
 
-              // runs ScopeTool as root: "add" writes the apps into LSPosed's scope, "check" only reads.
-              // Either way the answer comes from reading LSPosed's database back, so a tick means it is really there.
-              private void scopeRun(String mode) {
-                  scopeStatus.setText("جارٍ التنفيذ...");
-                  new Thread(() -> {
-                      String shown;
-                      try {
-                          String cmd = "CLASSPATH=" + getApplicationInfo().sourceDir
-                                  + " app_process /system/bin com.fontora.app.ScopeTool " + mode;
-                          Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
-                          java.util.Set<String> ok = new java.util.HashSet<>();
-                          StringBuilder err = new StringBuilder();
-                          String enabled = "?";
-                          try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.InputStreamReader(p.getInputStream()))) {
-                              String line;
-                              while ((line = r.readLine()) != null) {
-                                  if (line.startsWith("OK ")) ok.add(line.substring(3).trim());
-                                  else if (line.startsWith("ENABLED ")) enabled = line.substring(8).trim();
-                                  else if (err.length() < 1500) err.append(line).append('\n');
-                              }
+                  sw = new Switch(this);
+                  sw.setText("تفعيل الطمس");
+                  sw.setTextSize(18);
+                  sw.setChecked(Settings.Global.getInt(getContentResolver(), "sbb_on", 1) == 1);
+                  sw.setPadding(0, 0, 0, 48);
+                  sw.setOnCheckedChangeListener((CompoundButton b, boolean on) -> {
+                      if (!silent) put("sbb_on", on ? 1 : 0);
+                  });
+                  box.addView(sw);
+
+                  for (final P p : PS) {
+                      final TextView label = new TextView(this);
+                      label.setTextSize(17);
+                      int v = Settings.Global.getInt(getContentResolver(), p.key, p.def);
+                      v = Math.max(p.min, Math.min(p.max, v));
+                      label.setText(p.label + ": " + v + p.unit);
+                      SeekBar bar = new SeekBar(this);
+                      bar.setMax(p.max - p.min);
+                      bar.setProgress(v - p.min);
+                      bar.setPadding(32, 24, 32, 56);
+                      bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                          @Override public void onProgressChanged(SeekBar s, int prog, boolean user) {
+                              label.setText(p.label + ": " + (prog + p.min) + p.unit);
+                              if (user) put(p.key, prog + p.min);
                           }
-                          p.waitFor();
-                          if (enabled.equals("?")) {
-                              shown = err.length() == 0
-                                      ? "لا يوجد ناتج: غالبا لم تُمنح صلاحية الروت للتطبيق"
-                                      : "فشل:\n" + err;
-                          } else {
-                              PackageManager pm = getPackageManager();
-                              StringBuilder sb = new StringBuilder();
-                              sb.append("الوحدة في LSPosed: ").append(enabled.equals("1") ? "مفعّلة" : "غير مفعّلة").append('\n');
-                              for (String[] a : Keys.APPS) {
-                                  boolean installed;
-                                  try {
-                                      pm.getPackageInfo(a[0], 0);
-                                      installed = true;
-                                  } catch (Exception e) {
-                                      installed = false;
-                                  }
-                                  sb.append(ok.contains(a[0]) ? "✓ " : "✗ ").append(a[1]);
-                                  if (!installed) sb.append(" (غير مثبت)");
-                                  sb.append('\n');
-                              }
-                              sb.append("\nبعد الإضافة أعد تشغيل الهاتف ليقرأها LSPosed، ثم تأكد منها في صفحة الوحدة داخل LSPosed.");
-                              shown = sb.toString();
-                          }
-                      } catch (Exception e) {
-                          shown = "فشل: " + e;
+                          @Override public void onStartTrackingTouch(SeekBar s) { }
+                          @Override public void onStopTrackingTouch(SeekBar s) { put(p.key, s.getProgress() + p.min); }
+                      });
+                      box.addView(label);
+                      box.addView(bar);
+                      labels.add(label);
+                      bars.add(bar);
+                  }
+
+                  Button reset = new Button(this);
+                  reset.setText("استعادة الإعدادات الافتراضية");
+                  reset.setOnClickListener(v -> {
+                      silent = true;
+                      sw.setChecked(true);
+                      put("sbb_on", 1);
+                      for (int i = 0; i < PS.length; i++) {
+                          bars.get(i).setProgress(PS[i].def - PS[i].min);
+                          labels.get(i).setText(PS[i].label + ": " + PS[i].def + PS[i].unit);
+                          put(PS[i].key, PS[i].def);
                       }
-                      final String s = shown;
-                      runOnUiThread(() -> scopeStatus.setText(s));
-                  }).start();
+                      silent = false;
+                  });
+                  box.addView(reset);
+
+                  TextView note = new TextView(this);
+                  note.setTextSize(13);
+                  note.setPadding(0, 48, 0, 0);
+                  note.setText("ملاحظة: التطبيق يحتاج صلاحية الروت لحفظ الإعدادات. فعّل الوحدة لنطاق SystemUI (واجهة النظام) ثم أعد تشغيله. "
+                          + "الطمس يختفي تلقائياً مع شريط الحالة في وضع ملء الشاشة ويظهر معه عند سحبه. "
+                          + "أقصى ارتفاع للتأثير هو ارتفاع شريط الحالة نفسه.");
+                  box.addView(note);
+
+                  setContentView(scroll);
               }
 
-              private int read(String key, int def) { return Settings.Global.getInt(getContentResolver(), key, def); }
+              @Override protected void onResume() { super.onResume(); ui.post(refresh); }
+              @Override protected void onPause() { super.onPause(); ui.removeCallbacks(refresh); }
 
-              private void save(String key, int value) { run("settings put global " + key + " " + value, true); }
+              private void showStatus() {
+                  String s = Settings.Global.getString(getContentResolver(), "sbb_status");
+                  boolean cwb = false;
+                  try { cwb = getSystemService(WindowManager.class).isCrossWindowBlurEnabled(); } catch (Throwable ignored) { }
+                  status.setText("حالة الوحدة: " + (s == null ? "لم تبدأ بعد (فعّل الوحدة وأعد تشغيل SystemUI)" : s)
+                          + "\nدعم الطمس بين النوافذ في النظام: " + (cwb ? "نعم" : "لا"));
+              }
 
-              private void saveStr(String key, String value) { run("settings put global " + key + " '" + value + "'", true); }
-
-              private void run(String cmd, boolean strict) {
-                  new Thread(() -> {
+              private void put(final String key, final int value) {
+                  io.execute(() -> {
                       try {
-                          int code = new ProcessBuilder("su", "-c", cmd).start().waitFor();
-                          if (code != 0 && strict) fail();
-                      } catch (Exception e) { if (strict) fail(); }
-                  }).start();
-              }
-
-              private void fail() {
-                  runOnUiThread(() -> Toast.makeText(this, "امنح التطبيق صلاحية الروت", Toast.LENGTH_LONG).show());
-              }
-
-              private void section(LinearLayout box, String title) {
-                  TextView t = new TextView(this);
-                  t.setTextSize(16);
-                  t.setPadding(0, 32, 0, 8);
-                  t.setText(title);
-                  box.addView(t);
-              }
-
-              private static String label(String spec) {
-                  if (spec == null || spec.equals("none") || spec.indexOf('|') < 0) return "غير محدد";
-                  String entry = spec.substring(spec.indexOf('|') + 1);
-                  return entry.substring(entry.lastIndexOf('/') + 1);
-              }
-
-              private void picker(LinearLayout box, String title, String key) {
-                  Button btn = new Button(this);
-                  btn.setAllCaps(false);
-                  btn.setText(title + ": " + label(Settings.Global.getString(getContentResolver(), key)));
-                  btn.setOnClickListener(v -> choose(key, title, btn));
-                  btn.setOnLongClickListener(v -> {
-                      saveStr(key, "none");
-                      btn.setText(title + ": " + label(null));
-                      return true;
-                  });
-                  box.addView(btn);
-              }
-
-              private void choose(String key, String title, Button btn) {
-                  if (scanned != null) {
-                      showApps(key, title, btn);
-                      return;
-                  }
-                  Toast.makeText(this, "جارٍ البحث عن الخطوط في التطبيقات...", Toast.LENGTH_SHORT).show();
-                  new Thread(() -> {
-                      List<FontApk> list = scan();
-                      runOnUiThread(() -> {
-                          scanned = list;
-                          showApps(key, title, btn);
-                      });
-                  }).start();
-              }
-
-              // lists installed apps that contain .ttf/.otf files (font APKs first)
-              private List<FontApk> scan() {
-                  List<FontApk> out = new ArrayList<>();
-                  PackageManager pm = getPackageManager();
-                  for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
-                      if (ai.sourceDir == null || ai.packageName.equals(getPackageName())) continue;
-                      try (ZipFile zip = new ZipFile(ai.sourceDir)) {
-                          FontApk f = null;
-                          Enumeration<? extends ZipEntry> en = zip.entries();
-                          while (en.hasMoreElements()) {
-                              String n = en.nextElement().getName();
-                              String l = n.toLowerCase();
-                              if ((l.endsWith(".ttf") || l.endsWith(".otf")) && n.indexOf('\'') < 0 && n.indexOf('|') < 0) {
-                                  if (f == null) {
-                                      f = new FontApk();
-                                      f.label = String.valueOf(pm.getApplicationLabel(ai));
-                                      f.pkg = ai.packageName;
-                                      f.path = ai.sourceDir;
-                                  }
-                                  f.files.add(n);
-                              }
+                          if (su == null) {
+                              su = new ProcessBuilder("su").redirectErrorStream(true).start();
+                              suOut = su.getOutputStream();
                           }
-                          if (f != null) out.add(f);
-                      } catch (Exception ignored) { }
-                  }
-                  Collections.sort(out, (a, c) -> {
-                      int x = a.fontish() ? 0 : 1, y = c.fontish() ? 0 : 1;
-                      return x != y ? x - y : a.label.compareToIgnoreCase(c.label);
+                          suOut.write(("settings put global " + key + " " + value + "\n").getBytes());
+                          suOut.flush();
+                      } catch (Exception e) {
+                          su = null;
+                          suOut = null;
+                          runOnUiThread(() -> Toast.makeText(this, "امنح التطبيق صلاحية الروت", Toast.LENGTH_LONG).show());
+                      }
                   });
-                  return out;
-              }
-
-              private void showApps(String key, String title, Button btn) {
-                  if (scanned.isEmpty()) {
-                      scanned = null;
-                      Toast.makeText(this, "لم أجد تطبيق خط. ثبّت APK الخط ثم أعد المحاولة", Toast.LENGTH_LONG).show();
-                      return;
-                  }
-                  String[] names = new String[scanned.size()];
-                  for (int i = 0; i < names.length; i++) names[i] = scanned.get(i).label + " (" + scanned.get(i).files.size() + ")";
-                  new AlertDialog.Builder(this)
-                          .setTitle(title + ": اختر تطبيق الخط")
-                          .setItems(names, (d, i) -> showFiles(key, title, btn, scanned.get(i)))
-                          .setNegativeButton("إلغاء", null)
-                          .show();
-              }
-
-              private void showFiles(String key, String title, Button btn, FontApk f) {
-                  String[] names = f.files.toArray(new String[0]);
-                  new AlertDialog.Builder(this)
-                          .setTitle(f.label)
-                          .setItems(names, (d, i) -> {
-                              String spec = f.path + "|" + f.files.get(i);
-                              saveStr(key, spec);
-                              btn.setText(title + ": " + label(spec));
-                              showPreview(spec);
-                          })
-                          .setNegativeButton("إلغاء", null)
-                          .show();
-              }
-
-              // loads the chosen font here too: proves the file is a valid font before it is used in other apps
-              private void showPreview(String spec) {
-                  new Thread(() -> {
-                      FontFile.mode = read(Keys.MODE, 1);
-                      Typeface tf = FontFile.load(getCacheDir(), spec);
-                      String err = FontFile.error;
-                      runOnUiThread(() -> {
-                          if (tf == null) {
-                              Toast.makeText(this, "هذا الملف لا يعمل كخط: " + err, Toast.LENGTH_LONG).show();
-                          } else {
-                              preview.setTypeface(tf);
-                          }
-                      });
-                  }).start();
               }
           }
           EOF_F
       - name: Build
         run: gradle assembleDebug
-      - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Fontora.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: Fontora
-          path: Fontora.apk
+          name: StatusBlur
+          path: app/build/outputs/apk/debug/app-debug.apk
