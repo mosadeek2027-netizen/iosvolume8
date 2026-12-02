@@ -181,6 +181,17 @@ jobs:
           //   2) Typeface.create / defaultFromStyle hooks
           //   3) TextView.setTypeface and Paint.setTypeface hooks (swap system fonts for ours at the view level)
           final class FontHook {
+              // the only apps the font is ever applied to (they must also be ticked in the module's LSPosed scope)
+              private static final java.util.Set<String> ALLOWED = new java.util.HashSet<>(java.util.Arrays.asList(
+                      "com.snapchat.android",
+                      "com.zhiliaoapp.musically", "com.ss.android.ugc.trill",
+                      "com.google.android.googlequicksearchbox",
+                      "com.android.chrome",
+                      "com.google.android.apps.photos",
+                      "com.google.android.gm",
+                      "com.google.android.apps.classroom",
+                      "com.google.android.apps.docs"));
+
               private static boolean done;
               // fixed split: 100-500 use the regular font, 600-900 use the bold font
               private static final int minWeight = 600;
@@ -190,7 +201,7 @@ jobs:
 
               static void install(XC_LoadPackage.LoadPackageParam p) {
                   if (!p.isFirstApplication || p.appInfo == null) return;
-                  if (p.packageName.equals("android") || p.packageName.equals("com.fontora.app")) return;
+                  if (!ALLOWED.contains(p.packageName)) return;
                   final String pkg = p.packageName;
                   XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
                       @Override
