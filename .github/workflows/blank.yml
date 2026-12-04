@@ -1,86 +1,383 @@
-name: Build APK
+name: Build IOSBar APK
+
 on:
-  workflow_dispatch:
   push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.9
-      - name: Create project
+      - uses: actions/checkout@v4
+
+      - name: Write Gradle project files
         run: |
-          cat > 'settings.gradle' <<'EOF_F'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral(); maven { url 'https://api.xposed.info/' } } }
-          include ':app'
-          EOF_F
-          cat > 'build.gradle' <<'EOF_F'
-          plugins { id 'com.android.application' version '8.5.2' apply false }
-          EOF_F
-          mkdir -p 'app'
-          cat > 'app/build.gradle' <<'EOF_F'
-          plugins { id 'com.android.application' }
-          android {
-              namespace 'com.my.statusblur'
-              compileSdk 34
-              defaultConfig { applicationId 'com.my.statusblur'; minSdk 31; targetSdk 34; versionCode 1; versionName '1.0' }
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p iosbar
+          cd iosbar
+          mkdir -p "$(dirname 'settings.gradle')"
+          cat > 'settings.gradle' <<'IOSBAR_EOF_7f3a'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
           }
-          dependencies { compileOnly 'de.robv.android.xposed:api:82' }
-          EOF_F
-          mkdir -p 'app/src/main'
-          cat > 'app/src/main/AndroidManifest.xml' <<'EOF_F'
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'IOSBar'
+          include ':app', ':xposed-stub'
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'build.gradle')"
+          cat > 'build.gradle' <<'IOSBAR_EOF_7f3a'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'gradle.properties')"
+          cat > 'gradle.properties' <<'IOSBAR_EOF_7f3a'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.useAndroidX=false
+          android.nonTransitiveRClass=true
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname '.gitignore')"
+          cat > '.gitignore' <<'IOSBAR_EOF_7f3a'
+          .gradle/
+          build/
+          local.properties
+          *.iml
+          .idea/
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'xposed-stub/build.gradle')"
+          cat > 'xposed-stub/build.gradle' <<'IOSBAR_EOF_7f3a'
+          plugins {
+              id 'java-library'
+          }
+
+          java {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/build.gradle')"
+          cat > 'app/build.gradle' <<'IOSBAR_EOF_7f3a'
+          plugins {
+              id 'com.android.application'
+          }
+
+          def runNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
+          android {
+              namespace 'com.my.iosbar'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.my.iosbar'
+                  minSdk 31
+                  targetSdk 35
+                  versionCode runNumber
+                  versionName "1.0.${runNumber}"
+              }
+
+              signingConfigs {
+                  release {
+                      storeFile rootProject.file('keystore/iosbar.jks')
+                      storePassword 'iosbar123'
+                      keyAlias 'iosbar'
+                      keyPassword 'iosbar123'
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+
+              lint {
+                  abortOnError false
+                  checkReleaseBuilds false
+              }
+          }
+
+          dependencies {
+              // Xposed API stubs: compile-time only, the real classes are provided by LSPosed at runtime.
+              compileOnly project(':xposed-stub')
+          }
+          IOSBAR_EOF_7f3a
+
+
+      - name: Write Xposed stubs
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p iosbar
+          cd iosbar
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/IXposedHookLoadPackage.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/IXposedHookLoadPackage.java' <<'IOSBAR_EOF_7f3a'
+          package de.robv.android.xposed;
+
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+          public interface IXposedHookLoadPackage {
+              void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable;
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XC_MethodHook.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XC_MethodHook.java' <<'IOSBAR_EOF_7f3a'
+          package de.robv.android.xposed;
+
+          import java.lang.reflect.Member;
+
+          public abstract class XC_MethodHook {
+              public XC_MethodHook() {
+              }
+
+              public XC_MethodHook(int priority) {
+              }
+
+              protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+              }
+
+              protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+              }
+
+              public static class MethodHookParam {
+                  public Member method;
+                  public Object thisObject;
+                  public Object[] args;
+
+                  public Object getResult() {
+                      throw new UnsupportedOperationException("stub");
+                  }
+
+                  public void setResult(Object result) {
+                      throw new UnsupportedOperationException("stub");
+                  }
+
+                  public Throwable getThrowable() {
+                      throw new UnsupportedOperationException("stub");
+                  }
+
+                  public void setThrowable(Throwable t) {
+                      throw new UnsupportedOperationException("stub");
+                  }
+              }
+
+              public class Unhook {
+                  public void unhook() {
+                      throw new UnsupportedOperationException("stub");
+                  }
+              }
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XposedBridge.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XposedBridge.java' <<'IOSBAR_EOF_7f3a'
+          package de.robv.android.xposed;
+
+          import java.lang.reflect.Member;
+          import java.util.Set;
+
+          public final class XposedBridge {
+              private XposedBridge() {
+              }
+
+              public static void log(String text) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static void log(Throwable t) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static XC_MethodHook.Unhook hookMethod(Member hookMethod, XC_MethodHook callback) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static Set<XC_MethodHook.Unhook> hookAllMethods(Class<?> hookClass, String methodName, XC_MethodHook callback) {
+                  throw new UnsupportedOperationException("stub");
+              }
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XposedHelpers.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XposedHelpers.java' <<'IOSBAR_EOF_7f3a'
+          package de.robv.android.xposed;
+
+          public final class XposedHelpers {
+              private XposedHelpers() {
+              }
+
+              public static Class<?> findClassIfExists(String className, ClassLoader classLoader) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static XC_MethodHook.Unhook findAndHookMethod(Class<?> clazz, String methodName, Object... parameterTypesAndCallback) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static XC_MethodHook.Unhook findAndHookMethod(String className, ClassLoader classLoader, String methodName, Object... parameterTypesAndCallback) {
+                  throw new UnsupportedOperationException("stub");
+              }
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/callbacks/XC_LoadPackage.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/callbacks/XC_LoadPackage.java' <<'IOSBAR_EOF_7f3a'
+          package de.robv.android.xposed.callbacks;
+
+          public abstract class XC_LoadPackage {
+              public static final class LoadPackageParam {
+                  public String packageName;
+                  public String processName;
+                  public ClassLoader classLoader;
+                  public boolean isFirstApplication;
+              }
+          }
+          IOSBAR_EOF_7f3a
+
+
+      - name: Write app sources and resources
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p iosbar
+          cd iosbar
+          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
+          cat > 'app/src/main/AndroidManifest.xml' <<'IOSBAR_EOF_7f3a'
+          <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <application android:label="Status Blur" android:theme="@android:style/Theme.DeviceDefault">
-                  <activity android:name=".MainActivity" android:exported="true">
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.DeviceDefault.DayNight">
+
+                  <meta-data
+                      android:name="xposedmodule"
+                      android:value="true" />
+                  <meta-data
+                      android:name="xposeddescription"
+                      android:value="@string/xposed_description" />
+                  <meta-data
+                      android:name="xposedminversion"
+                      android:value="93" />
+                  <meta-data
+                      android:name="xposedscope"
+                      android:resource="@array/xposed_scope" />
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                       </intent-filter>
                   </activity>
-                  <meta-data android:name="xposedmodule" android:value="true" />
-                  <meta-data android:name="xposeddescription" android:value="iPhone-style progressive blur behind the status bar" />
-                  <meta-data android:name="xposedminversion" android:value="82" />
-                  <meta-data android:name="xposedscope" android:resource="@array/scope" />
               </application>
           </manifest>
-          EOF_F
-          mkdir -p 'app/src/main/res/values'
-          cat > 'app/src/main/res/values/arrays.xml' <<'EOF_F'
-          <resources><string-array name="scope"><item>com.android.systemui</item></string-array></resources>
-          EOF_F
-          mkdir -p 'app/src/main/assets'
-          cat > 'app/src/main/assets/xposed_init' <<'EOF_F'
-          com.my.statusblur.Hook
-          EOF_F
-          mkdir -p 'app/src/main/java/com/my/statusblur'
-          cat > 'app/src/main/java/com/my/statusblur/Hook.java' <<'EOF_F'
-          package com.my.statusblur;
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/assets/xposed_init')"
+          cat > 'app/src/main/assets/xposed_init' <<'IOSBAR_EOF_7f3a'
+          com.my.iosbar.MainHook
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/res/values/arrays.xml')"
+          cat > 'app/src/main/res/values/arrays.xml' <<'IOSBAR_EOF_7f3a'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string-array name="xposed_scope">
+                  <item>com.android.systemui</item>
+              </string-array>
+          </resources>
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/res/values/strings.xml')"
+          cat > 'app/src/main/res/values/strings.xml' <<'IOSBAR_EOF_7f3a'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">IOSBar</string>
+              <string name="xposed_description">iOS home indicator for One UI gesture bar</string>
+              <string name="status_on">✅ الوحدة تعمل (مفعّلة في LSPosed)</string>
+              <string name="status_off">❌ الوحدة غير مفعّلة بعد</string>
+              <string name="instructions">الخطوات:\n\n1) افتح LSPosed ← الوحدات ← فعّل IOSBar\n\n2) حدّد النطاق: «واجهة النظام» (System UI)\n\n3) أعد تشغيل الهاتف\n\n4) تأكد أن «تلميح الإيماءة» مفعّل:\nالإعدادات ← العرض ← شريط التنقل ← إيماءات السحب ← خيارات أخرى ← Gesture hint\n\nإذا لم يتغير الشريط: افتح LSPosed ← السجلات وابحث عن «IOSBar» وأرسل لي السطور.</string>
+          </resources>
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_launcher.xml')"
+          cat > 'app/src/main/res/drawable/ic_launcher.xml' <<'IOSBAR_EOF_7f3a'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#000000"
+                  android:pathData="M0,0h108v108h-108z" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M25,50 h58 a4,4 0 0 1 0,8 h-58 a4,4 0 0 1 0,-8 z" />
+          </vector>
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/Config.java')"
+          cat > 'app/src/main/java/com/my/iosbar/Config.java' <<'IOSBAR_EOF_7f3a'
+          package com.my.iosbar;
 
-          import android.content.ContentResolver;
-          import android.content.Context;
-          import android.database.ContentObserver;
-          import android.graphics.Color;
-          import android.graphics.Rect;
-          import android.graphics.drawable.Drawable;
-          import android.graphics.drawable.GradientDrawable;
-          import android.os.Build;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.provider.Settings;
-          import android.view.Gravity;
-          import android.view.View;
-          import android.view.ViewGroup;
-          import android.view.WindowManager;
-          import android.widget.FrameLayout;
+          /**
+           * iOS home indicator spec. Values are in "points" of a 390pt-wide iPhone
+           * (iPhone 12-15 class): 134 x 5 pt pill, 8 pt above the bottom edge.
+           * Edit the numbers below if you want to fine tune the look.
+           */
+          final class Config {
+              private Config() {
+              }
 
-          import java.util.ArrayList;
-          import java.util.WeakHashMap;
+              static final String MODULE_PACKAGE = "com.my.iosbar";
+
+              static final float REF_WIDTH_PT = 390f;
+              static final float PILL_WIDTH_PT = 134f;
+              static final float PILL_HEIGHT_PT = 5f;
+              static final float BOTTOM_PT = 8f;
+
+              /** 1.0 = fully opaque like iOS. */
+              static final float ALPHA = 1f;
+
+              /** true: 1pt = shortSide/390 px (same proportions as on iPhone). false: 1pt = 1dp. */
+              static final boolean SCALE_BY_SCREEN_WIDTH = true;
+
+              static final String[] TARGET_PACKAGES = {
+                      "com.android.systemui",
+                      "com.sec.android.app.launcher"
+              };
+
+              /** Class names of the system gesture-handle view. */
+              static final String HANDLE_NAME_REGEX =
+                      "NavigationHandle|NavHandle|HomeHandle|GestureHandle|StashedHandle|GestureHint";
+
+              /** Views matching this are only logged once, to help debugging. */
+              static final String LOG_NAME_REGEX = "(?i)navi|handle|gesture|navbar|hint";
+
+              static boolean isTarget(String pkg) {
+                  for (String p : TARGET_PACKAGES) {
+                      if (p.equals(pkg)) return true;
+                  }
+                  return false;
+              }
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/MainHook.java')"
+          cat > 'app/src/main/java/com/my/iosbar/MainHook.java' <<'IOSBAR_EOF_7f3a'
+          package com.my.iosbar;
 
           import de.robv.android.xposed.IXposedHookLoadPackage;
           import de.robv.android.xposed.XC_MethodHook;
@@ -88,549 +385,451 @@ jobs:
           import de.robv.android.xposed.XposedHelpers;
           import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-          public class Hook implements IXposedHookLoadPackage {
-              static final String[] KEYS = {"sbb_on", "sbb_mode", "sbb_radius", "sbb_height", "sbb_grad", "sbb_curve", "sbb_steps", "sbb_tint", "sbb_tint_h"};
-              static final WeakHashMap<ViewGroup, Ctl> CTLS = new WeakHashMap<>();
+          public class MainHook implements IXposedHookLoadPackage {
 
               @Override
-              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam p) {
-                  if (!p.packageName.equals("com.android.systemui")) return;
+              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
                   try {
-                      final Class<?> cls = XposedHelpers.findClass("com.android.systemui.statusbar.phone.PhoneStatusBarView", p.classLoader);
-                      XposedHelpers.findAndHookMethod(cls, "onAttachedToWindow", new XC_MethodHook() {
-                          @Override
-                          protected void afterHookedMethod(MethodHookParam param) {
-                              try {
-                                  Object o = param.thisObject;
-                                  if (!cls.isInstance(o) || !(o instanceof ViewGroup)) return;
-                                  attach((ViewGroup) o);
-                              } catch (Throwable t) {
-                                  XposedBridge.log("StatusBlur attach: " + t);
-                              }
-                          }
-                      });
+                      if (Config.MODULE_PACKAGE.equals(lpparam.packageName)) {
+                          XposedHelpers.findAndHookMethod(
+                                  Config.MODULE_PACKAGE + ".MainActivity",
+                                  lpparam.classLoader,
+                                  "isModuleActive",
+                                  new XC_MethodHook() {
+                                      @Override
+                                      protected void beforeHookedMethod(MethodHookParam param) {
+                                          param.setResult(Boolean.TRUE);
+                                      }
+                                  });
+                          return;
+                      }
+
+                      if (!Config.isTarget(lpparam.packageName)) return;
+                      if (lpparam.processName != null && !lpparam.processName.equals(lpparam.packageName)) return;
+
+                      XposedBridge.log("IOSBar: loaded in " + lpparam.packageName);
+                      HandleHook.install();
                   } catch (Throwable t) {
-                      XposedBridge.log("StatusBlur hook failed: " + t);
-                  }
-              }
-
-              static void attach(ViewGroup bar) {
-                  Ctl c = CTLS.get(bar);
-                  if (c != null) { c.schedule(); return; }
-                  c = new Ctl(bar);
-                  CTLS.put(bar, c);
-                  c.start();
-              }
-
-              static final class Ctl {
-                  final ViewGroup bar;
-                  final Handler h = new Handler(Looper.getMainLooper());
-                  final ArrayList<View> layers = new ArrayList<>();
-                  final ArrayList<Object> blurs = new ArrayList<>();
-                  final Runnable job = this::apply;
-                  View tintView;
-                  int lastH = -1;
-                  boolean winApplied = false;
-                  String lastStatus = "";
-
-                  Ctl(ViewGroup bar) { this.bar = bar; }
-
-                  void start() {
-                      ContentResolver cr = bar.getContext().getContentResolver();
-                      ContentObserver observer = new ContentObserver(h) {
-                          @Override
-                          public void onChange(boolean selfChange) { schedule(); }
-                      };
-                      for (String k : KEYS) cr.registerContentObserver(Settings.Global.getUriFor(k), false, observer);
-                      bar.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
-                          if (b - t != lastH || (r - l) != lastW) schedule();
-                      });
-                      bar.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                          @Override public void onViewAttachedToWindow(View v) { schedule(); }
-                          @Override public void onViewDetachedFromWindow(View v) { clearLayers(); kids.clear(); winApplied = false; surfApplied = false; activeMode = -1; lastH = -1; lastW = -1; }
-                      });
-                      schedule();
-                  }
-
-                  void schedule() {
-                      h.removeCallbacks(job);
-                      h.postDelayed(job, 25);
-                  }
-
-                  static int gi(ContentResolver cr, String k, int d) {
-                      try { return Settings.Global.getInt(cr, k, d); } catch (Throwable t) { return d; }
-                  }
-
-                  static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
-
-                  int activeMode = -1;
-                  boolean surfApplied = false;
-                  final ArrayList<Object> kids = new ArrayList<>();
-                  int lastW = -1;
-
-                  void apply() {
-                      ContentResolver cr = bar.getContext().getContentResolver();
-                      try {
-                          if (!bar.isAttachedToWindow()) return;
-                          int on = gi(cr, "sbb_on", 1);
-                          int mode = clamp(gi(cr, "sbb_mode", 5), 0, 5);
-                          int radiusDp = clamp(gi(cr, "sbb_radius", 60), 0, 300);
-                          int heightPct = clamp(gi(cr, "sbb_height", 100), 10, 100);
-                          int gradPct = clamp(gi(cr, "sbb_grad", 70), 0, 100);
-                          int curve = clamp(gi(cr, "sbb_curve", 100), 20, 400);
-                          int steps = clamp(gi(cr, "sbb_steps", 10), 2, 30);
-                          int tintPct = clamp(gi(cr, "sbb_tint", 0), 0, 100);
-                          int tintHPct = clamp(gi(cr, "sbb_tint_h", 100), 10, 100);
-                          int barH = bar.getHeight();
-                          if (barH <= 0) return;
-                          lastH = barH;
-                          lastW = bar.getWidth();
-                          float d = bar.getResources().getDisplayMetrics().density;
-                          int H = Math.max(1, Math.round(barH * heightPct / 100f));
-                          String info = " | crossBlur=" + crossBlur()
-                                  + " | disableWindowBlurs=" + gi(cr, "disable_window_blurs", 0)
-                                  + " | sfBlur=" + prop("ro.surface_flinger.supports_background_blur")
-                                  + " | sdk=" + Build.VERSION.SDK_INT + " | barH=" + barH + "px";
-                          if (on == 0 || radiusDp == 0) {
-                              clearLayers(); clearWindowBlur(); clearSurfaceBlur(); clearKids(); activeMode = -1;
-                              applyTint(0, 0, 0);
-                              status(cr, "off" + info);
-                              return;
-                          }
-                          if (mode != activeMode) {
-                              // leaving a mode: undo what it did before starting the new one
-                              clearLayers(); clearWindowBlur(); clearSurfaceBlur(); clearKids();
-                          }
-                          int[] order = mode == 0 ? new int[]{5, 1, 2, 3} : new int[]{mode};
-                          String log = "";
-                          int used = -1;
-                          float total = radiusDp * d;
-                          for (int m : order) {
-                              try {
-                                  if (m == 1 || m == 4) {
-                                      stack(m == 4, H, total, gradPct / 100f, curve / 100f, steps);
-                                      clearWindowBlur(); clearSurfaceBlur(); clearKids();
-                                  } else if (m == 2) {
-                                      clearLayers(); clearSurfaceBlur(); clearKids();
-                                      windowBlur(Math.round(total));
-                                  } else if (m == 3) {
-                                      clearLayers(); clearWindowBlur(); clearKids();
-                                      surfaceBlur(Math.round(total));
-                                  } else {
-                                      clearLayers(); clearWindowBlur(); clearSurfaceBlur();
-                                      surfaceLayers(H, total, gradPct / 100f, curve / 100f, steps);
-                                  }
-                                  used = m;
-                                  break;
-                              } catch (Throwable t) {
-                                  log += " [m" + m + " failed: " + t + "]";
-                                  XposedBridge.log("StatusBlur mode " + m + " failed: " + t);
-                                  clearLayers(); clearKids();
-                              }
-                          }
-                          activeMode = mode;
-                          applyTint(barH, tintPct, tintHPct);
-                          String[] names = {"", "layers(BackgroundBlur)", "window(FLAG_BLUR_BEHIND)", "surface(setBackgroundBlurRadius)", "samsung(SemBlurInfo)", "kids(SurfaceControl progressive)"};
-                          status(cr, used < 0 ? "FAIL:" + log + info
-                                  : "mode " + used + " " + names[used] + (mode == 0 ? " (auto)" : "") + log + info);
-                      } catch (Throwable t) {
-                          XposedBridge.log("StatusBlur apply: " + t);
-                          status(cr, "ERROR: " + t);
-                      }
-                  }
-
-                  static String prop(String k) {
-                      try {
-                          return String.valueOf(XposedHelpers.callStaticMethod(
-                                  XposedHelpers.findClass("android.os.SystemProperties", null), "get", k, "?"));
-                      } catch (Throwable t) {
-                          return "err";
-                      }
-                  }
-
-                  boolean crossBlur() {
-                      try {
-                          WindowManager wm = (WindowManager) bar.getContext().getSystemService(Context.WINDOW_SERVICE);
-                          return wm.isCrossWindowBlurEnabled();
-                      } catch (Throwable t) {
-                          return false;
-                      }
-                  }
-
-                  void status(ContentResolver cr, String s) {
-                      if (s.equals(lastStatus)) return;
-                      lastStatus = s;
-                      try { Settings.Global.putString(cr, "sbb_status", s); } catch (Throwable ignored) { }
-                  }
-
-                  Object semInfo(int radiusPx) throws Throwable {
-                      ClassLoader cl = bar.getContext().getClassLoader();
-                      Class<?> ic = XposedHelpers.findClassIfExists("com.samsung.android.view.SemBlurInfo", cl);
-                      if (ic == null) ic = XposedHelpers.findClassIfExists("android.view.SemBlurInfo", cl);
-                      if (ic == null) throw new IllegalStateException("SemBlurInfo not found");
-                      Class<?> bc = XposedHelpers.findClass(ic.getName() + "$Builder", cl);
-                      int win = XposedHelpers.getStaticIntField(ic, "BLUR_MODE_WINDOW");
-                      Object b = XposedHelpers.newInstance(bc, win);
-                      XposedHelpers.callMethod(b, "setRadius", radiusPx);
-                      try { XposedHelpers.callMethod(b, "setBackgroundColor", 0); } catch (Throwable ignored) { }
-                      return XposedHelpers.callMethod(b, "build");
-                  }
-
-                  // layers stacked on top of each other: each one blurs what is behind it, so the blur adds up
-                  // near the top and falls off toward the bottom (progressive blur like iOS)
-                  void stack(boolean sem, int H, float total, float g, float p, int N) throws Throwable {
-                      if (!(bar instanceof FrameLayout)) throw new IllegalStateException("bar is " + bar.getClass().getName());
-                      Object vri = XposedHelpers.callMethod(bar, "getViewRootImpl");
-                      if (vri == null) throw new IllegalStateException("no ViewRootImpl");
-                      if (layers.size() != N) {
-                          clearLayers();
-                          for (int m = 1; m <= N; m++) {
-                              View v = new View(bar.getContext());
-                              Object dr = null;
-                              if (!sem) {
-                                  dr = XposedHelpers.callMethod(vri, "createBackgroundBlurDrawable");
-                                  if (dr == null) throw new IllegalStateException("createBackgroundBlurDrawable returned null");
-                                  v.setBackground((Drawable) dr);
-                              }
-                              v.setClickable(false);
-                              v.setFocusable(false);
-                              v.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                              bar.addView(v, 0, new FrameLayout.LayoutParams(-1, 1, Gravity.TOP));
-                              layers.add(v);
-                              blurs.add(dr);
-                          }
-                      }
-                      double prev = 0;
-                      for (int m = 1; m <= N; m++) {
-                          // E_m: total blur wanted where m layers overlap; each layer adds the difference in quadrature
-                          double e = total * Math.pow((m - 0.5) / N, p);
-                          float r = (float) Math.sqrt(Math.max(0, e * e - prev * prev));
-                          prev = e;
-                          int rp = Math.max(1, Math.round(r));
-                          int hm = Math.max(1, Math.round(H * ((1f - g) + g * (N - m + 1) / (float) N)));
-                          View v = layers.get(m - 1);
-                          if (sem) XposedHelpers.callMethod(v, "semSetBlurInfo", semInfo(rp));
-                          else XposedHelpers.callMethod(blurs.get(m - 1), "setBlurRadius", rp);
-                          FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
-                          if (lp.height != hm) { lp.height = hm; v.setLayoutParams(lp); }
-                      }
-                  }
-
-                  void applyTint(int barH, int tintPct, int tintHPct) {
-                      try {
-                          if (tintView != null) { bar.removeView(tintView); tintView = null; }
-                          if (tintPct <= 0 || barH <= 0 || !(bar instanceof FrameLayout)) return;
-                          tintView = new View(bar.getContext());
-                          int a = Math.round(255f * tintPct / 100f);
-                          GradientDrawable gd = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                                  new int[]{Color.argb(a, 0, 0, 0), Color.argb(0, 0, 0, 0)});
-                          tintView.setBackground(gd);
-                          tintView.setClickable(false);
-                          tintView.setFocusable(false);
-                          tintView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                          bar.addView(tintView, layers.size(),
-                                  new FrameLayout.LayoutParams(-1, Math.max(1, Math.round(barH * tintHPct / 100f)), Gravity.TOP));
-                      } catch (Throwable t) {
-                          XposedBridge.log("StatusBlur tint: " + t);
-                      }
-                  }
-
-                  // blur of everything behind the whole status bar window, through its SurfaceControl
-                  void surfaceBlur(int radiusPx) throws Throwable {
-                      Object vri = XposedHelpers.callMethod(bar, "getViewRootImpl");
-                      if (vri == null) throw new IllegalStateException("no ViewRootImpl");
-                      Object sc = XposedHelpers.callMethod(vri, "getSurfaceControl");
-                      if (sc == null) throw new IllegalStateException("no SurfaceControl");
-                      Class<?> tc = XposedHelpers.findClass("android.view.SurfaceControl$Transaction", null);
-                      Object t = XposedHelpers.newInstance(tc);
-                      XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, Math.max(1, radiusPx));
-                      XposedHelpers.callMethod(t, "apply");
-                      surfApplied = true;
-                  }
-
-                  // progressive blur made of child layers of the status bar window surface: each one is a nearly
-                  // transparent color layer with its own background blur radius (works wherever mode 3 works)
-                  void surfaceLayers(int H, float total, float g, float p, int N) throws Throwable {
-                      Object vri = XposedHelpers.callMethod(bar, "getViewRootImpl");
-                      if (vri == null) throw new IllegalStateException("no ViewRootImpl");
-                      Object parent = XposedHelpers.callMethod(vri, "getSurfaceControl");
-                      if (parent == null) throw new IllegalStateException("no SurfaceControl");
-                      Class<?> bc = XposedHelpers.findClass("android.view.SurfaceControl$Builder", null);
-                      Class<?> tc = XposedHelpers.findClass("android.view.SurfaceControl$Transaction", null);
-                      if (kids.size() != N) {
-                          clearKids();
-                          for (int m = 1; m <= N; m++) {
-                              Object b = XposedHelpers.newInstance(bc);
-                              XposedHelpers.callMethod(b, "setName", "StatusBlur" + m);
-                              XposedHelpers.callMethod(b, "setParent", parent);
-                              XposedHelpers.callMethod(b, "setColorLayer");
-                              kids.add(XposedHelpers.callMethod(b, "build"));
-                          }
-                      }
-                      Object t = XposedHelpers.newInstance(tc);
-                      int W = bar.getWidth();
-                      double prev = 0;
-                      for (int m = 1; m <= N; m++) {
-                          double e = total * Math.pow((m - 0.5) / N, p);
-                          float r = (float) Math.sqrt(Math.max(0, e * e - prev * prev));
-                          prev = e;
-                          int rp = Math.max(1, Math.round(r));
-                          int hm = Math.max(1, Math.round(H * ((1f - g) + g * (N - m + 1) / (float) N)));
-                          Object sc = kids.get(m - 1);
-                          Rect crop = new Rect(0, 0, W, hm);
-                          try {
-                              XposedHelpers.callMethod(t, "setCrop", sc, crop);
-                          } catch (Throwable e1) {
-                              XposedHelpers.callMethod(t, "setWindowCrop", sc, crop);
-                          }
-                          XposedHelpers.callMethod(t, "setLayer", sc, -1000 + m);
-                          XposedHelpers.callMethod(t, "setColor", sc, new float[]{0f, 0f, 0f});
-                          XposedHelpers.callMethod(t, "setAlpha", sc, 0.004f);
-                          XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, rp);
-                          XposedHelpers.callMethod(t, "show", sc);
-                      }
-                      XposedHelpers.callMethod(t, "apply");
-                  }
-
-                  void clearKids() {
-                      if (kids.isEmpty()) return;
-                      try {
-                          Class<?> tc = XposedHelpers.findClass("android.view.SurfaceControl$Transaction", null);
-                          Object t = XposedHelpers.newInstance(tc);
-                          for (Object sc : kids) {
-                              try { XposedHelpers.callMethod(t, "remove", sc); } catch (Throwable ignored) { }
-                          }
-                          XposedHelpers.callMethod(t, "apply");
-                      } catch (Throwable ignored) { }
-                      kids.clear();
-                  }
-
-
-                  void clearSurfaceBlur() {
-                      if (!surfApplied) return;
-                      surfApplied = false;
-                      try {
-                          Object vri = XposedHelpers.callMethod(bar, "getViewRootImpl");
-                          Object sc = XposedHelpers.callMethod(vri, "getSurfaceControl");
-                          Class<?> tc = XposedHelpers.findClass("android.view.SurfaceControl$Transaction", null);
-                          Object t = XposedHelpers.newInstance(tc);
-                          XposedHelpers.callMethod(t, "setBackgroundBlurRadius", sc, 0);
-                          XposedHelpers.callMethod(t, "apply");
-                      } catch (Throwable ignored) { }
-                  }
-
-                  void clearLayers() {
-                      try {
-                          for (View v : layers) bar.removeView(v);
-                          if (tintView != null) bar.removeView(tintView);
-                      } catch (Throwable ignored) { }
-                      layers.clear();
-                      blurs.clear();
-                      tintView = null;
-                  }
-
-                  // fallback: blur behind the whole status bar window (uniform, no gradient)
-                  boolean windowBlur(int radiusPx) {
-                      View root = bar.getRootView();
-                      ViewGroup.LayoutParams lp = root.getLayoutParams();
-                      if (!(lp instanceof WindowManager.LayoutParams)) throw new IllegalStateException("root params: " + lp);
-                      WindowManager.LayoutParams w = (WindowManager.LayoutParams) lp;
-                      w.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
-                      w.setBlurBehindRadius(Math.max(1, radiusPx));
-                      WindowManager wm = (WindowManager) bar.getContext().getSystemService(Context.WINDOW_SERVICE);
-                      wm.updateViewLayout(root, w);
-                      winApplied = true;
-                      return true;
-                  }
-
-                  void clearWindowBlur() {
-                      if (!winApplied) return;
-                      winApplied = false;
-                      try {
-                          View root = bar.getRootView();
-                          ViewGroup.LayoutParams lp = root.getLayoutParams();
-                          if (!(lp instanceof WindowManager.LayoutParams)) return;
-                          WindowManager.LayoutParams w = (WindowManager.LayoutParams) lp;
-                          w.flags &= ~WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
-                          w.setBlurBehindRadius(0);
-                          ((WindowManager) bar.getContext().getSystemService(Context.WINDOW_SERVICE)).updateViewLayout(root, w);
-                      } catch (Throwable ignored) { }
+                      XposedBridge.log("IOSBar: handleLoadPackage failed: " + t);
                   }
               }
           }
-          EOF_F
-          cat > 'app/src/main/java/com/my/statusblur/MainActivity.java' <<'EOF_F'
-          package com.my.statusblur;
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/HandleHook.java')"
+          cat > 'app/src/main/java/com/my/iosbar/HandleHook.java' <<'IOSBAR_EOF_7f3a'
+          package com.my.iosbar;
+
+          import android.graphics.Canvas;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.ViewParent;
+
+          import java.lang.reflect.Method;
+          import java.util.Collections;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.WeakHashMap;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.regex.Pattern;
+
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+
+          /**
+           * Finds the system gesture-handle view at runtime (no hard-coded class names)
+           * and replaces its drawing with the iOS home indicator.
+           */
+          final class HandleHook {
+              private HandleHook() {
+              }
+
+              private static final int KIND_OTHER = 0;
+              private static final int KIND_HANDLE = 1;
+              private static final int KIND_LOGGED = 2;
+
+              private static final Pattern HANDLE = Pattern.compile(Config.HANDLE_NAME_REGEX);
+              private static final Pattern INTERESTING = Pattern.compile(Config.LOG_NAME_REGEX);
+
+              private static final Map<Class<?>, Integer> KINDS = new ConcurrentHashMap<>();
+              private static final Set<Class<?>> HOOKED = ConcurrentHashMap.newKeySet();
+              private static final Map<View, Boolean> PREPARED =
+                      Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+
+              private static volatile boolean fallbackInstalled = false;
+              private static volatile boolean broken = false;
+              private static boolean installed = false;
+
+              private static final XC_MethodHook DRAW_HOOK = new XC_MethodHook() {
+                  @Override
+                  protected void beforeHookedMethod(MethodHookParam param) {
+                      if (broken) return;
+                      Object o = param.thisObject;
+                      if (!(o instanceof View)) return;
+                      if (kindOf(o.getClass()) != KIND_HANDLE) return;
+                      if (param.args == null || param.args.length < 1 || !(param.args[0] instanceof Canvas)) return;
+                      try {
+                          HandleRenderer.draw((View) o, (Canvas) param.args[0]);
+                          param.setResult(null);
+                      } catch (Throwable t) {
+                          broken = true;
+                          XposedBridge.log("IOSBar: draw failed, falling back to the system handle: " + t);
+                      }
+                  }
+              };
+
+              static synchronized void install() {
+                  if (installed) return;
+                  installed = true;
+                  XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          try {
+                              onAttached((View) param.thisObject);
+                          } catch (Throwable t) {
+                              XposedBridge.log("IOSBar: onAttached failed: " + t);
+                          }
+                      }
+                  });
+              }
+
+              private static int kindOf(Class<?> c) {
+                  Integer k = KINDS.get(c);
+                  if (k != null) return k;
+                  int kind = KIND_OTHER;
+                  String name = c.getName();
+                  if (!ViewGroup.class.isAssignableFrom(c) && HANDLE.matcher(name).find()) {
+                      kind = KIND_HANDLE;
+                      XposedBridge.log("IOSBar: handle class detected: " + name);
+                      hookClass(c);
+                  } else if (INTERESTING.matcher(name).find()) {
+                      kind = KIND_LOGGED;
+                      XposedBridge.log("IOSBar: candidate view class: " + name);
+                  }
+                  KINDS.put(c, kind);
+                  return kind;
+              }
+
+              private static void hookClass(Class<?> c) {
+                  boolean hooked = false;
+                  for (Class<?> k = c;
+                       k != null && k != View.class && HANDLE.matcher(k.getName()).find();
+                       k = k.getSuperclass()) {
+                      Method m;
+                      try {
+                          m = k.getDeclaredMethod("onDraw", Canvas.class);
+                      } catch (NoSuchMethodException e) {
+                          continue;
+                      }
+                      if (m != null) {
+                          if (HOOKED.add(k)) {
+                              XposedHelpers.findAndHookMethod(k, "onDraw", Canvas.class, DRAW_HOOK);
+                              XposedBridge.log("IOSBar: hooked onDraw of " + k.getName());
+                          }
+                          hooked = true;
+                          break;
+                      }
+                  }
+                  if (!hooked) installFallback();
+              }
+
+              private static synchronized void installFallback() {
+                  if (fallbackInstalled) return;
+                  fallbackInstalled = true;
+                  XposedHelpers.findAndHookMethod(View.class, "draw", Canvas.class, DRAW_HOOK);
+                  XposedBridge.log("IOSBar: no onDraw found, hooked View.draw as a fallback");
+              }
+
+              private static void onAttached(final View v) {
+                  if (kindOf(v.getClass()) != KIND_HANDLE) return;
+                  if (PREPARED.put(v, Boolean.TRUE) != null) return;
+
+                  XposedBridge.log("IOSBar: handle attached: " + v.getClass().getName()
+                          + " size=" + v.getWidth() + "x" + v.getHeight());
+
+                  v.post(new Runnable() {
+                      @Override
+                      public void run() {
+                          try {
+                              ViewGroup.LayoutParams lp = v.getLayoutParams();
+                              int need = (int) Math.ceil(HandleRenderer.pillWidthPx(v));
+                              if (lp != null && lp.width > 0 && lp.width < need) {
+                                  lp.width = need;
+                                  v.setLayoutParams(lp);
+                              }
+                              ViewParent p = v.getParent();
+                              while (p instanceof ViewGroup) {
+                                  ViewGroup g = (ViewGroup) p;
+                                  g.setClipChildren(false);
+                                  g.setClipToPadding(false);
+                                  p = g.getParent();
+                              }
+                              v.invalidate();
+                          } catch (Throwable t) {
+                              XposedBridge.log("IOSBar: prepare failed: " + t);
+                          }
+                      }
+                  });
+              }
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/HandleRenderer.java')"
+          cat > 'app/src/main/java/com/my/iosbar/HandleRenderer.java' <<'IOSBAR_EOF_7f3a'
+          package com.my.iosbar;
+
+          import android.content.res.Configuration;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.util.DisplayMetrics;
+          import android.view.View;
+
+          import java.lang.reflect.Field;
+          import java.lang.reflect.Modifier;
+          import java.util.Collections;
+          import java.util.Map;
+          import java.util.WeakHashMap;
+          import java.util.concurrent.ConcurrentHashMap;
+
+          /** Draws the iOS home indicator pill. */
+          final class HandleRenderer {
+              private HandleRenderer() {
+              }
+
+              private static final Paint PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private static final RectF RECT = new RectF();
+
+              private static final Object NONE = new Object();
+              private static final Map<Class<?>, Object> PAINT_FIELDS = new ConcurrentHashMap<>();
+
+              private static final class State {
+                  int maxAlpha = 1;
+              }
+
+              private static final Map<View, State> STATES =
+                      Collections.synchronizedMap(new WeakHashMap<View, State>());
+
+              static float scale(View v) {
+                  DisplayMetrics dm = v.getResources().getDisplayMetrics();
+                  if (!Config.SCALE_BY_SCREEN_WIDTH) return dm.density;
+                  return Math.min(dm.widthPixels, dm.heightPixels) / Config.REF_WIDTH_PT;
+              }
+
+              static float pillWidthPx(View v) {
+                  return Config.PILL_WIDTH_PT * scale(v);
+              }
+
+              static void draw(View v, Canvas canvas) {
+                  State st = STATES.get(v);
+                  if (st == null) {
+                      st = new State();
+                      STATES.put(v, st);
+                  }
+
+                  float s = scale(v);
+                  float pillW = Config.PILL_WIDTH_PT * s;
+                  float pillH = Config.PILL_HEIGHT_PT * s;
+                  float bottom = Config.BOTTOM_PT * s;
+
+                  // 0 = black pill, 1 = white pill. Follows the colour the system already animates
+                  // (it samples the background), so light/dark transitions keep the system timing.
+                  float t;
+                  float alphaMul = 1f;
+                  Integer sys = readSystemColor(v);
+                  if (sys != null) {
+                      int c = sys;
+                      float gray = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f;
+                      t = clamp01((gray - 0.12f) / (0.97f - 0.12f));
+                      int al = Color.alpha(c);
+                      if (al > st.maxAlpha) st.maxAlpha = al;
+                      alphaMul = al / (float) st.maxAlpha;
+                  } else {
+                      int mode = v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+                      t = mode == Configuration.UI_MODE_NIGHT_YES ? 1f : 0f;
+                  }
+
+                  int alpha = Math.round(255f * Config.ALPHA * clamp01(alphaMul));
+                  if (alpha <= 0) return;
+
+                  int g = Math.round(t * 255f);
+                  PAINT.setColor(Color.argb(alpha, g, g, g));
+
+                  float cx = v.getWidth() * 0.5f;
+                  float bottomY = v.getHeight() - bottom;
+                  float top = Math.max(0f, bottomY - pillH);
+                  RECT.set(cx - pillW / 2f, top, cx + pillW / 2f, top + pillH);
+                  canvas.drawRoundRect(RECT, pillH / 2f, pillH / 2f, PAINT);
+              }
+
+              private static float clamp01(float x) {
+                  return x < 0f ? 0f : (x > 1f ? 1f : x);
+              }
+
+              private static Integer readSystemColor(View v) {
+                  Field f = paintField(v.getClass());
+                  if (f == null) return null;
+                  try {
+                      Paint p = (Paint) f.get(v);
+                      return p == null ? null : Integer.valueOf(p.getColor());
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private static Field paintField(Class<?> c) {
+                  Object o = PAINT_FIELDS.get(c);
+                  if (o == null) {
+                      Field found = null;
+                      for (Class<?> k = c; k != null && k != View.class && found == null; k = k.getSuperclass()) {
+                          Field fallback = null;
+                          for (Field f : k.getDeclaredFields()) {
+                              if (Modifier.isStatic(f.getModifiers())) continue;
+                              if (!Paint.class.isAssignableFrom(f.getType())) continue;
+                              try {
+                                  f.setAccessible(true);
+                              } catch (Throwable ignored) {
+                                  continue;
+                              }
+                              if ("mPaint".equals(f.getName())) {
+                                  found = f;
+                                  break;
+                              }
+                              if (fallback == null) fallback = f;
+                          }
+                          if (found == null) found = fallback;
+                      }
+                      o = found == null ? NONE : found;
+                      PAINT_FIELDS.put(c, o);
+                  }
+                  return o == NONE ? null : (Field) o;
+              }
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/MainActivity.java')"
+          cat > 'app/src/main/java/com/my/iosbar/MainActivity.java' <<'IOSBAR_EOF_7f3a'
+          package com.my.iosbar;
 
           import android.app.Activity;
           import android.os.Bundle;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.provider.Settings;
-          import android.view.Gravity;
-          import android.view.WindowManager;
-          import android.widget.Button;
-          import android.widget.CompoundButton;
-          import android.widget.LinearLayout;
           import android.widget.ScrollView;
-          import android.widget.SeekBar;
-          import android.widget.Switch;
           import android.widget.TextView;
-          import android.widget.Toast;
-
-          import java.io.OutputStream;
-          import java.util.ArrayList;
-          import java.util.concurrent.ExecutorService;
-          import java.util.concurrent.Executors;
 
           public class MainActivity extends Activity {
-              static final class P {
-                  final String key, label, unit;
-                  final int min, max, def;
-                  final String[] names;
-                  P(String key, String label, String unit, int min, int max, int def) { this(key, label, unit, min, max, def, null); }
-                  P(String key, String label, String unit, int min, int max, int def, String[] names) {
-                      this.key = key; this.label = label; this.unit = unit; this.min = min; this.max = max; this.def = def; this.names = names;
-                  }
-                  String text(int v) { return label + ": " + (names != null ? names[v] : v + unit); }
+
+              /** Hooked by the module itself: returns true when LSPosed loaded it. */
+              public static boolean isModuleActive() {
+                  return false;
               }
-
-              static final P[] PS = {
-                  new P("sbb_mode", "طريقة الطمس", "", 0, 5, 5, new String[]{"تلقائي", "1: طبقات BackgroundBlur", "2: نافذة FLAG_BLUR_BEHIND", "3: SurfaceControl موحّد", "4: سامسونج SemBlurInfo", "5: طبقات SurfaceControl متدرّجة"}),
-                  new P("sbb_radius", "شدة الطمس", " dp", 0, 300, 60),
-                  new P("sbb_height", "ارتفاع الطمس (من ارتفاع الشريط)", " %", 10, 100, 100),
-                  new P("sbb_grad", "التدرّج (طول التلاشي للأسفل)", " %", 0, 100, 70),
-                  new P("sbb_curve", "انحدار التدرّج (أقل = أنعم قرب الأسفل)", " %", 20, 400, 100),
-                  new P("sbb_steps", "جودة التدرّج (عدد الطبقات)", "", 2, 30, 10),
-                  new P("sbb_tint", "قوة التظليل الأسود", " %", 0, 100, 0),
-                  new P("sbb_tint_h", "ارتفاع التظليل", " %", 10, 100, 100),
-              };
-
-              private final ExecutorService io = Executors.newSingleThreadExecutor();
-              private final Handler ui = new Handler(Looper.getMainLooper());
-              private final ArrayList<SeekBar> bars = new ArrayList<>();
-              private final ArrayList<TextView> labels = new ArrayList<>();
-              private Switch sw;
-              private TextView status;
-              private Process su;
-              private OutputStream suOut;
-              private boolean silent;
-
-              private final Runnable refresh = new Runnable() {
-                  @Override public void run() {
-                      showStatus();
-                      ui.postDelayed(this, 1500);
-                  }
-              };
 
               @Override
-              protected void onCreate(Bundle state) {
-                  super.onCreate(state);
-                  ScrollView scroll = new ScrollView(this);
-                  LinearLayout box = new LinearLayout(this);
-                  box.setOrientation(LinearLayout.VERTICAL);
-                  box.setPadding(48, 160, 48, 96);
-                  scroll.addView(box);
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
 
-                  status = new TextView(this);
-                  status.setTextSize(13);
-                  status.setPadding(0, 0, 0, 32);
-                  box.addView(status);
+                  float d = getResources().getDisplayMetrics().density;
+                  int pad = (int) (24 * d);
 
-                  sw = new Switch(this);
-                  sw.setText("تفعيل الطمس");
-                  sw.setTextSize(18);
-                  sw.setChecked(Settings.Global.getInt(getContentResolver(), "sbb_on", 1) == 1);
-                  sw.setPadding(0, 0, 0, 48);
-                  sw.setOnCheckedChangeListener((CompoundButton b, boolean on) -> {
-                      if (!silent) put("sbb_on", on ? 1 : 0);
-                  });
-                  box.addView(sw);
+                  TextView tv = new TextView(this);
+                  tv.setTextSize(17f);
+                  tv.setLineSpacing(0f, 1.25f);
+                  tv.setPadding(pad, pad * 2, pad, pad);
+                  tv.setText(getString(isModuleActive() ? R.string.status_on : R.string.status_off)
+                          + "\n\n" + getString(R.string.instructions));
 
-                  for (final P p : PS) {
-                      final TextView label = new TextView(this);
-                      label.setTextSize(17);
-                      int v = Settings.Global.getInt(getContentResolver(), p.key, p.def);
-                      v = Math.max(p.min, Math.min(p.max, v));
-                      label.setText(p.text(v));
-                      SeekBar bar = new SeekBar(this);
-                      bar.setMax(p.max - p.min);
-                      bar.setProgress(v - p.min);
-                      bar.setPadding(32, 24, 32, 56);
-                      bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                          @Override public void onProgressChanged(SeekBar s, int prog, boolean user) {
-                              label.setText(p.text(prog + p.min));
-                              if (user) put(p.key, prog + p.min);
-                          }
-                          @Override public void onStartTrackingTouch(SeekBar s) { }
-                          @Override public void onStopTrackingTouch(SeekBar s) { put(p.key, s.getProgress() + p.min); }
-                      });
-                      box.addView(label);
-                      box.addView(bar);
-                      labels.add(label);
-                      bars.add(bar);
-                  }
-
-                  Button reset = new Button(this);
-                  reset.setText("استعادة الإعدادات الافتراضية");
-                  reset.setOnClickListener(v -> {
-                      silent = true;
-                      sw.setChecked(true);
-                      put("sbb_on", 1);
-                      for (int i = 0; i < PS.length; i++) {
-                          bars.get(i).setProgress(PS[i].def - PS[i].min);
-                          labels.get(i).setText(PS[i].text(PS[i].def));
-                          put(PS[i].key, PS[i].def);
-                      }
-                      silent = false;
-                  });
-                  box.addView(reset);
-
-                  TextView note = new TextView(this);
-                  note.setTextSize(13);
-                  note.setPadding(0, 48, 0, 0);
-                  note.setText("ملاحظة: التطبيق يحتاج صلاحية الروت لحفظ الإعدادات. فعّل الوحدة لنطاق SystemUI (واجهة النظام) ثم أعد تشغيله. "
-                          + "الطمس يختفي تلقائياً مع شريط الحالة في وضع ملء الشاشة ويظهر معه عند سحبه. "
-                          + "إن لم ترَ ضباباً: جرّب «طريقة الطمس» من 1 إلى 5 واحدة واحدة (3 و2 موحّدتان بدون تدرّج) مع شدة 100 أو أكثر، وأرسل لي سطر الحالة أعلاه. "
-                          + "تأكد أن «Reduce transparency/blur» في الوصول وإيقاف توفير الطاقة، و«تعطيل ضبابية النوافذ» في خيارات المطور مطفأة. "
-                          + "أقصى ارتفاع للتأثير هو ارتفاع شريط الحالة نفسه.");
-                  box.addView(note);
-
-                  setContentView(scroll);
-              }
-
-              @Override protected void onResume() { super.onResume(); ui.post(refresh); }
-              @Override protected void onPause() { super.onPause(); ui.removeCallbacks(refresh); }
-
-              private void showStatus() {
-                  String s = Settings.Global.getString(getContentResolver(), "sbb_status");
-                  boolean cwb = false;
-                  try { cwb = getSystemService(WindowManager.class).isCrossWindowBlurEnabled(); } catch (Throwable ignored) { }
-                  status.setText("حالة الوحدة: " + (s == null ? "لم تبدأ بعد (فعّل الوحدة وأعد تشغيل SystemUI)" : s)
-                          + "\nدعم الطمس بين النوافذ في النظام: " + (cwb ? "نعم" : "لا"));
-              }
-
-              private void put(final String key, final int value) {
-                  io.execute(() -> {
-                      try {
-                          if (su == null) {
-                              su = new ProcessBuilder("su").redirectErrorStream(true).start();
-                              suOut = su.getOutputStream();
-                          }
-                          suOut.write(("settings put global " + key + " " + value + "\n").getBytes());
-                          suOut.flush();
-                      } catch (Exception e) {
-                          su = null;
-                          suOut = null;
-                          runOnUiThread(() -> Toast.makeText(this, "امنح التطبيق صلاحية الروت", Toast.LENGTH_LONG).show());
-                      }
-                  });
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(tv);
+                  setContentView(sv);
               }
           }
-          EOF_F
-      - name: Build
-        run: gradle assembleDebug
+          IOSBAR_EOF_7f3a
+
+
+      - name: Write signing key
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p iosbar/keystore
+          base64 -d > iosbar/keystore/iosbar.jks <<'IOSBAR_B64'
+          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
+          IOSBAR_B64
+
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Prepare Android SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+
+      - name: Build release APK
+        working-directory: iosbar
+        run: gradle --no-daemon assembleRelease
+
+      - name: Collect APK
+        run: cp iosbar/app/build/outputs/apk/release/app-release.apk IOSBar.apk
+
       - uses: actions/upload-artifact@v4
         with:
-          name: StatusBlur
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: IOSBar
+          path: IOSBar.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: IOSBar build ${{ github.run_number }}
+          body: Signed APK ready to install. Enable it in LSPosed (scope System UI) and reboot.
+          files: IOSBar.apk
+          make_latest: true
