@@ -605,7 +605,12 @@ jobs:
 
               private static final class State {
                   int maxAlpha = 1;
+                  String lastKey = "";
               }
+
+              private static float minGray = 1f;
+              private static float maxGray = 0f;
+              private static int logBudget = 60;
 
               private static final Map<View, State> STATES =
                       Collections.synchronizedMap(new WeakHashMap<View, State>());
@@ -632,18 +637,30 @@ jobs:
                   float pillH = Config.PILL_HEIGHT_PT * s;
                   float bottom = Config.BOTTOM_PT * s;
 
-                  // 0 = black pill, 1 = white pill. Follows the colour the system already animates
-                  // (it samples the background), so light/dark transitions keep the system timing.
+                  // 0 = pure black pill, 1 = pure white pill (like iOS). The system colour is only used as
+                  // a signal: its brightness range is learned, then mapped onto black..white so the
+                  // system's own light/dark animation becomes a smooth black<->white cross-fade.
                   float t;
                   float alphaMul = 1f;
                   Integer sys = readSystemColor(v);
                   if (sys != null) {
                       int c = sys;
                       float gray = (0.299f * Color.red(c) + 0.587f * Color.green(c) + 0.114f * Color.blue(c)) / 255f;
-                      t = clamp01((gray - 0.12f) / (0.97f - 0.12f));
+                      if (gray < minGray) minGray = gray;
+                      if (gray > maxGray) maxGray = gray;
+                      float range = maxGray - minGray;
+                      t = range >= 0.25f ? clamp01((gray - minGray) / range) : (gray >= 0.5f ? 1f : 0f);
+                      if (t < 0.04f) t = 0f;
+                      if (t > 0.96f) t = 1f;
+
+                      // Opaque by default. Only follow the system when it really dims the handle
+                      // (immersive / fullscreen states).
                       int al = Color.alpha(c);
                       if (al > st.maxAlpha) st.maxAlpha = al;
-                      alphaMul = al / (float) st.maxAlpha;
+                      float ratio = al / (float) st.maxAlpha;
+                      alphaMul = ratio >= 0.95f ? 1f : ratio;
+
+                      logState(v, c, t, alphaMul);
                   } else {
                       int mode = v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
                       t = mode == Configuration.UI_MODE_NIGHT_YES ? 1f : 0f;
@@ -660,6 +677,22 @@ jobs:
                   float top = Math.max(0f, bottomY - pillH);
                   RECT.set(cx - pillW / 2f, top, cx + pillW / 2f, top + pillH);
                   canvas.drawRoundRect(RECT, pillH / 2f, pillH / 2f, PAINT);
+              }
+
+              /** Logs the real system values whenever they change (limited), to tune the look from real data. */
+              private static void logState(View v, int sysColor, float t, float alphaMul) {
+                  if (logBudget <= 0) return;
+                  State st = STATES.get(v);
+                  if (st == null) return;
+                  String key = Integer.toHexString(sysColor) + "|" + Math.round(v.getAlpha() * 100f)
+                          + "|" + v.getVisibility() + "|" + Math.round(t * 20f) + "|" + Math.round(alphaMul * 20f);
+                  if (key.equals(st.lastKey)) return;
+                  st.lastKey = key;
+                  logBudget--;
+                  de.robv.android.xposed.XposedBridge.log("IOSBar: state sysColor=#" + Integer.toHexString(sysColor)
+                          + " viewAlpha=" + v.getAlpha() + " visibility=" + v.getVisibility()
+                          + " -> t=" + t + " alphaMul=" + alphaMul
+                          + " grayRange=" + minGray + ".." + maxGray);
               }
 
               private static float clamp01(float x) {
