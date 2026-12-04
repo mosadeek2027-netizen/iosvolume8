@@ -354,12 +354,29 @@ jobs:
               static final int COLOR_WHITE = 0;
               static final int COLOR_BLACK = 1;
               static final int COLOR_AUTO_NIGHT = 2;
-              /** Pure white by default. */
-              static final int COLOR_MODE = COLOR_WHITE;
+              /** Apps: white on dark content, black on light content, with a smooth transition. */
+              static final int COLOR_AUTO_CONTENT = 3;
+              static final int COLOR_MODE = COLOR_AUTO_CONTENT;
+
+              /** Auto content colour: luminance (0..1) of the area behind the pill. Two thresholds = no flicker. */
+              static final float LUMA_TO_BLACK = 0.62f;
+              static final float LUMA_TO_WHITE = 0.45f;
 
               /** Apps: the pill stays hidden this long after onResume (app open animation), then fades in. */
               static final long ENTER_DELAY_MS = 450;
-              static final int FADE_MS = 250;
+
+              /** Fullscreen apps (system bars hidden): the pill dims this long after fullscreen starts. */
+              static final long DIM_DELAY_MS = 3000;
+              /** Opacity of the dimmed pill (1 = no dimming, 0 = invisible). */
+              static final float FULLSCREEN_ALPHA = 0.35f;
+
+              /** Monitor loop (fullscreen check every tick, colour sampling every second tick). */
+              static final long TICK_MS = 300;
+
+              /** Animation durations (ms). */
+              static final int FADE_MS = 350;
+              static final int DIM_MS = 700;
+              static final int COLOR_MS = 450;
 
               /** true: 1pt = shortSide/390 px (same proportions as on iPhone). false: 1pt = 1dp. */
               static final boolean SCALE_BY_SCREEN_WIDTH = true;
@@ -690,9 +707,17 @@ jobs:
           package com.my.iosbar;
 
           import android.app.Activity;
+          import android.graphics.Bitmap;
+          import android.graphics.Color;
+          import android.graphics.Rect;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.PixelCopy;
           import android.view.View;
           import android.view.Window;
+          import android.view.WindowInsets;
 
+          import java.lang.ref.WeakReference;
           import java.util.Map;
           import java.util.WeakHashMap;
 
@@ -705,15 +730,20 @@ jobs:
            * DecorView, so it is part of the app window: during the open/close animations it
            * moves and scales with the app instead of staying glued to the screen edge.
            *
-           * onResume : hidden, then fades in after the open animation (ENTER_DELAY_MS).
-           * onStop   : hidden again (stays visible during the close animation, which happens before onStop).
+           * onResume : pill hidden, fades in after the open animation (ENTER_DELAY_MS).
+           * running  : every TICK_MS checks whether the app is fullscreen (nav bar hidden) and,
+           *            every second tick, samples the pixels behind the pill to pick white/black.
+           * fullscreen for DIM_DELAY_MS : the pill dims smoothly; it comes back when bars return.
+           * onStop   : hidden again (it stays visible during the close animation, which ends before onStop).
            */
           final class AppHook {
               private AppHook() {
               }
 
-              private static final Map<View, PillDrawable> PILLS = new WeakHashMap<>();
+              private static final Map<View, Controller> CONTROLLERS = new WeakHashMap<>();
               private static boolean installed = false;
+              /** Once the navigation bar insets were seen visible in this process, "hidden" is a trustworthy signal. */
+              private static volatile boolean sawNavVisible = false;
 
               static synchronized void install(String pkg) {
                   if (installed) return;
@@ -750,21 +780,13 @@ jobs:
                   View decor = w.peekDecorView();
                   if (decor == null) return;
 
-                  PillDrawable d = PILLS.get(decor);
-                  if (d == null) {
-                      d = new PillDrawable(a.getApplicationContext(), PillDrawable.MODE_APP);
-                      PILLS.put(decor, d);
-                      decor.getOverlay().add(d);
-                      final PillDrawable fd = d;
-                      decor.addOnLayoutChangeListener(
-                              (v, l, t, r, b, ol, ot, or, ob) -> fd.layoutIn(r - l, b - t));
-                      d.layoutIn(decor.getWidth(), decor.getHeight());
+                  Controller c = CONTROLLERS.get(decor);
+                  if (c == null) {
+                      c = new Controller(a, decor);
+                      CONTROLLERS.put(decor, c);
                       XposedBridge.log("IOSBar: pill added to " + a.getClass().getName());
                   }
-
-                  d.hideNow();
-                  if (a.isInMultiWindowMode() || a.isInPictureInPictureMode()) return;
-                  d.showAfter(Config.ENTER_DELAY_MS);
+                  c.resume(a);
               }
 
               private static void onStop(Activity a) {
@@ -772,8 +794,155 @@ jobs:
                   if (w == null) return;
                   View decor = w.peekDecorView();
                   if (decor == null) return;
-                  PillDrawable d = PILLS.get(decor);
-                  if (d != null) d.hideNow();
+                  Controller c = CONTROLLERS.get(decor);
+                  if (c != null) c.stop();
+              }
+
+              /** One per app window. Holds no strong reference to the Activity or the DecorView. */
+              private static final class Controller {
+                  private final Handler handler = new Handler(Looper.getMainLooper());
+                  private final WeakReference<Activity> act;
+                  private final WeakReference<View> decorRef;
+                  private final PillDrawable pill;
+                  private final Bitmap sampleBmp = Bitmap.createBitmap(8, 2, Bitmap.Config.ARGB_8888);
+
+                  private boolean running = false;
+                  private boolean fullscreen = false;
+                  private boolean sampling = false;
+                  private int tick = 0;
+
+                  private final Runnable showRunnable = new Runnable() {
+                      @Override
+                      public void run() {
+                          if (running) pill.show();
+                      }
+                  };
+
+                  private final Runnable dimRunnable = new Runnable() {
+                      @Override
+                      public void run() {
+                          if (running && fullscreen) pill.setDimmed(true);
+                      }
+                  };
+
+                  private final Runnable tickRunnable = new Runnable() {
+                      @Override
+                      public void run() {
+                          if (!running) return;
+                          Activity a = act.get();
+                          View d = decorRef.get();
+                          if (a == null || d == null || a.isFinishing() || a.isDestroyed()) {
+                              running = false;
+                              return;
+                          }
+                          try {
+                              checkFullscreen(d);
+                              if ((tick++ & 1) == 0) sample(a, d);
+                          } catch (Throwable t) {
+                              XposedBridge.log("IOSBar: tick failed: " + t);
+                          }
+                          handler.postDelayed(this, Config.TICK_MS);
+                      }
+                  };
+
+                  Controller(Activity a, View decor) {
+                      act = new WeakReference<>(a);
+                      decorRef = new WeakReference<>(decor);
+                      pill = new PillDrawable(a.getApplicationContext(), PillDrawable.MODE_APP);
+                      decor.getOverlay().add(pill);
+                      final PillDrawable p = pill;
+                      decor.addOnLayoutChangeListener(
+                              (v, l, t, r, b, ol, ot, or, ob) -> p.layoutIn(r - l, b - t));
+                      pill.layoutIn(decor.getWidth(), decor.getHeight());
+                  }
+
+                  void resume(Activity a) {
+                      cancelAll();
+                      fullscreen = false;
+                      pill.hideNow();
+                      if (a.isInMultiWindowMode() || a.isInPictureInPictureMode()) {
+                          running = false;
+                          return;
+                      }
+                      running = true;
+                      tick = 0;
+                      handler.postDelayed(showRunnable, Config.ENTER_DELAY_MS);
+                      // start measuring a little before the pill fades in, so the colour is already right
+                      handler.postDelayed(tickRunnable, Math.max(0L, Config.ENTER_DELAY_MS - 150L));
+                  }
+
+                  void stop() {
+                      running = false;
+                      fullscreen = false;
+                      cancelAll();
+                      pill.hideNow();
+                  }
+
+                  private void cancelAll() {
+                      handler.removeCallbacks(showRunnable);
+                      handler.removeCallbacks(dimRunnable);
+                      handler.removeCallbacks(tickRunnable);
+                  }
+
+                  private void checkFullscreen(View d) {
+                      WindowInsets ins = d.getRootWindowInsets();
+                      if (ins == null) return;
+                      boolean nav = ins.isVisible(WindowInsets.Type.navigationBars());
+                      boolean status = ins.isVisible(WindowInsets.Type.statusBars());
+                      if (nav) sawNavVisible = true;
+                      // both bars hidden = immersive. Only nav hidden counts if we know the signal is reliable.
+                      boolean fs = !nav && (!status || sawNavVisible);
+                      if (fs == fullscreen) return;
+                      fullscreen = fs;
+                      handler.removeCallbacks(dimRunnable);
+                      if (fs) {
+                          handler.postDelayed(dimRunnable, Config.DIM_DELAY_MS);
+                      } else {
+                          pill.setDimmed(false);
+                      }
+                  }
+
+                  /** Reads a tiny strip of the window just left of the pill and averages its brightness. */
+                  private void sample(Activity a, View d) {
+                      if (sampling || Config.COLOR_MODE != Config.COLOR_AUTO_CONTENT) return;
+                      Rect pb = pill.getBounds();
+                      if (pb.isEmpty()) return;
+                      int h = pb.height();
+                      int side = Math.max(4, pb.width() / 3);
+                      int left = Math.max(0, pb.left - h - side);
+                      int right = Math.max(left + 2, pb.left - h);
+                      int top = Math.max(0, pb.top - h);
+                      int bottom = Math.min(d.getHeight(), pb.bottom + h);
+                      if (bottom - top < 2) return;
+
+                      Window w = a.getWindow();
+                      if (w == null) return;
+                      sampling = true;
+                      try {
+                          PixelCopy.request(w, new Rect(left, top, right, bottom), sampleBmp,
+                                  copyResult -> {
+                                      sampling = false;
+                                      if (copyResult == PixelCopy.SUCCESS) onSampled();
+                                  }, handler);
+                      } catch (Throwable t) {
+                          sampling = false; // no valid surface yet, or the window is secure
+                      }
+                  }
+
+                  private void onSampled() {
+                      int[] px = new int[16];
+                      sampleBmp.getPixels(px, 0, 8, 0, 0, 8, 2);
+                      double sum = 0;
+                      for (int p : px) {
+                          sum += (0.2126 * Color.red(p) + 0.7152 * Color.green(p) + 0.0722 * Color.blue(p)) / 255.0;
+                      }
+                      double luma = sum / px.length;
+                      if (luma > Config.LUMA_TO_BLACK) {
+                          pill.setBlack(true);
+                      } else if (luma < Config.LUMA_TO_WHITE) {
+                          pill.setBlack(false);
+                      }
+                  }
               }
           }
           IOSBAR_EOF_7f3a
@@ -792,23 +961,27 @@ jobs:
           import android.graphics.PixelFormat;
           import android.graphics.Rect;
           import android.graphics.drawable.Drawable;
-          import android.os.Handler;
-          import android.os.Looper;
           import android.os.PowerManager;
           import android.os.SystemClock;
           import android.util.DisplayMetrics;
-          import android.view.animation.DecelerateInterpolator;
+          import android.view.animation.Interpolator;
+          import android.view.animation.PathInterpolator;
 
-          /** The iOS home indicator, drawn into the overlay of a view (app DecorView or lock screen). */
+          /**
+           * The iOS home indicator, drawn into the overlay of a view (app DecorView or lock screen).
+           * Three independent, eased animations: master opacity (show), dimming, and white/black colour.
+           */
           final class PillDrawable extends Drawable {
               static final int MODE_APP = 0;
-              /** Lock screen: hidden only when the screen is off (AOD). */
+              /** Lock screen: hidden only when the screen is off (AOD). Always white. */
               static final int MODE_KEYGUARD = 1;
               /** Lock screen fallback host: also hidden when the keyguard is not locked. */
               static final int MODE_KEYGUARD_STRICT = 2;
 
+              /** Gentle ease-in-out, close to the iOS feel. */
+              private static final Interpolator EASE = new PathInterpolator(0.25f, 0.1f, 0.25f, 1f);
+
               private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-              private final Handler handler = new Handler(Looper.getMainLooper());
               private final Context ctx;
               private final int mode;
               private final PowerManager pm;
@@ -817,17 +990,21 @@ jobs:
               private final float pillH;
               private final float bottom;
 
+              /** Master opacity 0..255. */
               private int alpha = 255;
-              private ValueAnimator anim;
+              /** 0 = normal, 1 = fully dimmed. */
+              private float dim = 0f;
+              private float dimTarget = 0f;
+              /** 0 = white, 1 = black. */
+              private float colorT = 0f;
+              private float colorTarget = 0f;
+
+              private ValueAnimator alphaAnim;
+              private ValueAnimator dimAnim;
+              private ValueAnimator colorAnim;
+
               private long lastCheck = 0;
               private boolean lastOk = true;
-
-              private final Runnable showRunnable = new Runnable() {
-                  @Override
-                  public void run() {
-                      fadeTo(255);
-                  }
-              };
 
               PillDrawable(Context context, int mode) {
                   this.ctx = context;
@@ -851,31 +1028,67 @@ jobs:
                   setBounds(left, top, left + Math.round(pillW), top + Math.round(pillH));
               }
 
+              /** Instantly invisible and undimmed (colour is kept). */
               void hideNow() {
-                  handler.removeCallbacks(showRunnable);
-                  cancelAnim();
+                  cancel(alphaAnim);
+                  cancel(dimAnim);
+                  dimTarget = 0f;
+                  dim = 0f;
                   setAlpha(0);
               }
 
-              void showAfter(long delayMs) {
-                  handler.removeCallbacks(showRunnable);
-                  handler.postDelayed(showRunnable, delayMs);
+              /** Smooth fade in. */
+              void show() {
+                  cancel(alphaAnim);
+                  ValueAnimator a = ValueAnimator.ofInt(alpha, 255);
+                  a.setDuration(Config.FADE_MS);
+                  a.setInterpolator(EASE);
+                  a.addUpdateListener(v -> setAlpha((Integer) v.getAnimatedValue()));
+                  a.start();
+                  alphaAnim = a;
               }
 
-              private void fadeTo(int target) {
-                  cancelAnim();
-                  anim = ValueAnimator.ofInt(alpha, target);
-                  anim.setDuration(Config.FADE_MS);
-                  anim.setInterpolator(new DecelerateInterpolator());
-                  anim.addUpdateListener(a -> setAlpha((Integer) a.getAnimatedValue()));
-                  anim.start();
+              /** Smooth dim / undim (fullscreen apps). */
+              void setDimmed(boolean dimmed) {
+                  float target = dimmed ? 1f : 0f;
+                  if (target == dimTarget) return;
+                  dimTarget = target;
+                  cancel(dimAnim);
+                  ValueAnimator a = ValueAnimator.ofFloat(dim, target);
+                  a.setDuration(Config.DIM_MS);
+                  a.setInterpolator(EASE);
+                  a.addUpdateListener(v -> {
+                      dim = (Float) v.getAnimatedValue();
+                      invalidateSelf();
+                  });
+                  a.start();
+                  dimAnim = a;
               }
 
-              private void cancelAnim() {
-                  if (anim != null) {
-                      anim.cancel();
-                      anim = null;
+              /** Smooth white <-> black change; snaps instantly while the pill is invisible. */
+              void setBlack(boolean black) {
+                  float target = black ? 1f : 0f;
+                  if (target == colorTarget) return;
+                  colorTarget = target;
+                  cancel(colorAnim);
+                  if (alpha == 0) {
+                      colorT = target;
+                      invalidateSelf();
+                      return;
                   }
+                  ValueAnimator a = ValueAnimator.ofFloat(colorT, target);
+                  a.setDuration(Config.COLOR_MS);
+                  a.setInterpolator(EASE);
+                  a.addUpdateListener(v -> {
+                      colorT = (Float) v.getAnimatedValue();
+                      invalidateSelf();
+                  });
+                  a.start();
+                  colorAnim = a;
+              }
+
+              private static void cancel(ValueAnimator a) {
+                  if (a != null) a.cancel();
               }
 
               private int baseColor() {
@@ -883,6 +1096,10 @@ jobs:
                   if (Config.COLOR_MODE == Config.COLOR_AUTO_NIGHT) {
                       int m = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
                       return m == Configuration.UI_MODE_NIGHT_YES ? 0xFFFFFFFF : 0xFF000000;
+                  }
+                  if (Config.COLOR_MODE == Config.COLOR_AUTO_CONTENT && mode == MODE_APP) {
+                      int v = Math.round(255f * (1f - colorT));
+                      return 0xFF000000 | (v << 16) | (v << 8) | v;
                   }
                   return 0xFFFFFFFF;
               }
@@ -909,9 +1126,10 @@ jobs:
                   Rect b = getBounds();
                   if (b.isEmpty()) return;
                   if (!environmentOk()) return;
+                  float factor = 1f - dim * (1f - Config.FULLSCREEN_ALPHA);
                   int base = baseColor();
                   paint.setColor(base);
-                  paint.setAlpha(Math.round(Color.alpha(base) * alpha / 255f));
+                  paint.setAlpha(Math.round(Color.alpha(base) * (alpha / 255f) * factor));
                   float r = b.height() / 2f;
                   canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, r, r, paint);
               }
