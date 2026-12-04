@@ -253,6 +253,8 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           mkdir -p iosbar
           cd iosbar
+          # v2: the floating window (Overlay/PillView) is gone, remove stale copies
+          rm -f app/src/main/java/com/my/iosbar/Overlay.java app/src/main/java/com/my/iosbar/PillView.java
           mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
           cat > 'app/src/main/AndroidManifest.xml' <<'IOSBAR_EOF_7f3a'
           <?xml version="1.0" encoding="utf-8"?>
@@ -307,10 +309,10 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <string name="app_name">IOSBar</string>
-              <string name="xposed_description">iOS home indicator for One UI gesture bar</string>
+              <string name="xposed_description">iOS home indicator inside apps and the lock screen</string>
               <string name="status_on">✅ الوحدة تعمل (مفعّلة في LSPosed)</string>
               <string name="status_off">❌ الوحدة غير مفعّلة بعد</string>
-              <string name="instructions">الخطوات:\n\n1) افتح LSPosed ← الوحدات ← فعّل IOSBar\n\n2) حدّد النطاق: «واجهة النظام» (System UI)\n\n3) أعد تشغيل الهاتف (ضروري بعد كل تحديث)\n\n4) الأفضل إيقاف «Gesture hint» لإخفاء الشريط الأصلي نهائياً:\nالإعدادات ← العرض ← شريط التنقل ← إيماءات السحب ← خيارات أخرى\n(الإيماءات تبقى تعمل، ويظهر شريط IOSBar الأبيض بدلاً منه)\n\nإذا لم يظهر: افتح LSPosed ← السجلات وابحث عن «IOSBar» وأرسل لي السطور.</string>
+              <string name="instructions">الخطوات:\n\n1) افتح LSPosed ← الوحدات ← فعّل IOSBar\n\n2) حدّد النطاق:\n• «واجهة النظام» (System UI) ← لقفل الشاشة وإخفاء شريط سامسونج\n• كل التطبيقات التي تريد ظهور الشريط فيها\n• لا تحدّد شاشة الهاتف الرئيسية (Launcher) حتى لا يظهر الشريط فيها\n\n3) أعد تشغيل الهاتف (ضروري بعد كل تحديث)\n\nالوحدة تعطّل «Gesture hint» وتخفي شريط سامسونج الأصلي تلقائياً. الإيماءات تبقى تعمل.\n\nإذا لم يظهر شيء: افتح LSPosed ← السجلات وابحث عن «IOSBar» وأرسل لي السطور.</string>
           </resources>
           IOSBAR_EOF_7f3a
           mkdir -p "$(dirname 'app/src/main/res/drawable/ic_launcher.xml')"
@@ -335,7 +337,7 @@ jobs:
 
           /**
            * iOS home indicator spec. Values are in "points" of a 390pt-wide iPhone:
-           * 134 x 5 pt pill, 8 pt above the bottom edge. Edit to fine tune.
+           * 134 x 5 pt pill, 8 pt above the bottom edge of the window it lives in.
            */
           final class Config {
               private Config() {
@@ -355,27 +357,41 @@ jobs:
               /** Pure white by default. */
               static final int COLOR_MODE = COLOR_WHITE;
 
-              /** Opacity in fullscreen/immersive (navigation bar hidden by the app). */
-              static final float FULLSCREEN_ALPHA = 0.35f;
+              /** Apps: the pill stays hidden this long after onResume (app open animation), then fades in. */
+              static final long ENTER_DELAY_MS = 450;
               static final int FADE_MS = 250;
 
               /** true: 1pt = shortSide/390 px (same proportions as on iPhone). false: 1pt = 1dp. */
               static final boolean SCALE_BY_SCREEN_WIDTH = true;
 
-              /** Class names of the original system gesture-handle view (hidden once our pill is shown). */
+              /** Class names of the original system gesture-handle view (always hidden). */
               static final String HANDLE_NAME_REGEX =
                       "NavigationHandle|NavHandle|HomeHandle|GestureHandle|StashedHandle|GestureHint";
 
+              /** Lock screen view that moves while unlocking: our pill lives inside it. */
+              static final String KEYGUARD_MAIN_REGEX = "\\.KeyguardRootView$";
+              /** Used only if the main one never shows up on this ROM. */
+              static final String KEYGUARD_FALLBACK_REGEX = "\\.NotificationShadeWindowView$";
+
               /** Views matching this are only logged once, to help debugging. */
-              static final String LOG_NAME_REGEX = "(?i)navi|handle|gesture|navbar|hint";
+              static final String LOG_NAME_REGEX = "(?i)navi|handle|gesture|navbar|hint|keyguard";
+
+              /** Samsung "Gesture hint" switch (written to 0 inside SystemUI). */
+              static final String[] HINT_KEYS = {"navigation_bar_gesture_hint"};
+
+              /** Apps that never get the pill (home screen etc). */
+              static final String[] SKIP_PACKAGES = {
+                      "android",
+                      "com.sec.android.app.launcher",
+                      "com.android.launcher3",
+                      "com.google.android.apps.nexuslauncher",
+                      "com.samsung.android.app.taskedge",
+              };
           }
           IOSBAR_EOF_7f3a
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/MainHook.java')"
           cat > 'app/src/main/java/com/my/iosbar/MainHook.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
-
-          import android.app.Application;
-          import android.app.Instrumentation;
 
           import de.robv.android.xposed.IXposedHookLoadPackage;
           import de.robv.android.xposed.XC_MethodHook;
@@ -388,7 +404,9 @@ jobs:
               @Override
               public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
                   try {
-                      if (Config.MODULE_PACKAGE.equals(lpparam.packageName)) {
+                      String pkg = lpparam.packageName;
+
+                      if (Config.MODULE_PACKAGE.equals(pkg)) {
                           XposedHelpers.findAndHookMethod(
                                   Config.MODULE_PACKAGE + ".MainActivity",
                                   lpparam.classLoader,
@@ -402,31 +420,86 @@ jobs:
                           return;
                       }
 
-                      if (!Config.SYSTEMUI_PACKAGE.equals(lpparam.packageName)) return;
-                      if (lpparam.processName != null && !lpparam.processName.equals(lpparam.packageName)) return;
+                      if (Config.SYSTEMUI_PACKAGE.equals(pkg)) {
+                          if (lpparam.processName != null && !lpparam.processName.equals(pkg)) return;
+                          XposedBridge.log("IOSBar: loaded in SystemUI");
+                          SystemUiHook.install();
+                          return;
+                      }
 
-                      XposedBridge.log("IOSBar: loaded in " + lpparam.packageName);
+                      for (String skip : Config.SKIP_PACKAGES) {
+                          if (skip.equals(pkg)) return;
+                      }
 
-                      // Hides the original gray handle once our own pill is on screen.
-                      HandleHook.install();
-
-                      // Our own pill window, created inside the SystemUI process.
-                      XposedHelpers.findAndHookMethod(Instrumentation.class, "callApplicationOnCreate",
-                              Application.class, new XC_MethodHook() {
-                                  @Override
-                                  protected void afterHookedMethod(MethodHookParam param) {
-                                      try {
-                                          Application app = (Application) param.args[0];
-                                          if (Config.SYSTEMUI_PACKAGE.equals(app.getPackageName())) {
-                                              Overlay.start(app);
-                                          }
-                                      } catch (Throwable t) {
-                                          XposedBridge.log("IOSBar: overlay start failed: " + t);
-                                      }
-                                  }
-                              });
+                      AppHook.install(pkg);
                   } catch (Throwable t) {
                       XposedBridge.log("IOSBar: handleLoadPackage failed: " + t);
+                  }
+              }
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/SystemUiHook.java')"
+          cat > 'app/src/main/java/com/my/iosbar/SystemUiHook.java' <<'IOSBAR_EOF_7f3a'
+          package com.my.iosbar;
+
+          import android.app.Application;
+          import android.app.Instrumentation;
+          import android.content.ContentResolver;
+          import android.content.Context;
+          import android.provider.Settings;
+
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+
+          /** Everything that happens inside the SystemUI process. */
+          final class SystemUiHook {
+              private SystemUiHook() {
+              }
+
+              private static boolean installed = false;
+
+              static synchronized void install() {
+                  if (installed) return;
+                  installed = true;
+
+                  // 1) Samsung handle: always hidden (draw suppression + lock screen pill attach).
+                  HandleHook.install();
+
+                  // 2) Turn Samsung "Gesture hint" off as soon as SystemUI starts.
+                  XposedHelpers.findAndHookMethod(Instrumentation.class, "callApplicationOnCreate",
+                          Application.class, new XC_MethodHook() {
+                              @Override
+                              protected void afterHookedMethod(MethodHookParam param) {
+                                  try {
+                                      Application app = (Application) param.args[0];
+                                      if (Config.SYSTEMUI_PACKAGE.equals(app.getPackageName())) {
+                                          disableHint(app);
+                                      }
+                                  } catch (Throwable t) {
+                                      XposedBridge.log("IOSBar: SystemUI start hook failed: " + t);
+                                  }
+                              }
+                          });
+              }
+
+              private static void disableHint(Context ctx) {
+                  ContentResolver cr = ctx.getContentResolver();
+                  for (String key : Config.HINT_KEYS) {
+                      try {
+                          Settings.Global.putInt(cr, key, 0);
+                          XposedBridge.log("IOSBar: Global." + key + " -> 0 (now "
+                                  + Settings.Global.getInt(cr, key, -1) + ")");
+                      } catch (Throwable t) {
+                          XposedBridge.log("IOSBar: Global." + key + " failed: " + t);
+                      }
+                      try {
+                          Settings.Secure.putInt(cr, key, 0);
+                          XposedBridge.log("IOSBar: Secure." + key + " -> 0 (now "
+                                  + Settings.Secure.getInt(cr, key, -1) + ")");
+                      } catch (Throwable t) {
+                          XposedBridge.log("IOSBar: Secure." + key + " failed: " + t);
+                      }
                   }
               }
           }
@@ -451,7 +524,7 @@ jobs:
 
           /**
            * Finds the original system gesture-handle view at runtime and stops it from drawing
-           * once our own pill window is on screen. Also logs candidate classes for debugging.
+           * (always, everywhere). Also spots the lock screen view that will host our pill.
            */
           final class HandleHook {
               private HandleHook() {
@@ -460,9 +533,13 @@ jobs:
               private static final int KIND_OTHER = 0;
               private static final int KIND_HANDLE = 1;
               private static final int KIND_LOGGED = 2;
+              private static final int KIND_KEYGUARD = 3;
+              private static final int KIND_KEYGUARD_FALLBACK = 4;
 
               private static final Pattern HANDLE = Pattern.compile(Config.HANDLE_NAME_REGEX);
               private static final Pattern INTERESTING = Pattern.compile(Config.LOG_NAME_REGEX);
+              private static final Pattern KG_MAIN = Pattern.compile(Config.KEYGUARD_MAIN_REGEX);
+              private static final Pattern KG_FALLBACK = Pattern.compile(Config.KEYGUARD_FALLBACK_REGEX);
 
               private static final Map<Class<?>, Integer> KINDS = new ConcurrentHashMap<>();
               private static final Set<Class<?>> HOOKED = ConcurrentHashMap.newKeySet();
@@ -473,11 +550,10 @@ jobs:
               private static final XC_MethodHook DRAW_HOOK = new XC_MethodHook() {
                   @Override
                   protected void beforeHookedMethod(MethodHookParam param) {
-                      if (!Overlay.isShowing()) return;
                       Object o = param.thisObject;
                       if (!(o instanceof View)) return;
                       if (kindOf(o.getClass()) != KIND_HANDLE) return;
-                      param.setResult(null); // draw nothing: our own pill replaces it
+                      param.setResult(null); // draw nothing, ever
                   }
               };
 
@@ -488,7 +564,13 @@ jobs:
                       @Override
                       protected void afterHookedMethod(MethodHookParam param) {
                           try {
-                              kindOf(param.thisObject.getClass());
+                              Object o = param.thisObject;
+                              int kind = kindOf(o.getClass());
+                              if (kind == KIND_KEYGUARD) {
+                                  KeyguardHook.onAttached((View) o, KeyguardHook.PRIORITY_MAIN);
+                              } else if (kind == KIND_KEYGUARD_FALLBACK) {
+                                  KeyguardHook.onAttached((View) o, KeyguardHook.PRIORITY_FALLBACK);
+                              }
                           } catch (Throwable t) {
                               XposedBridge.log("IOSBar: classify failed: " + t);
                           }
@@ -499,14 +581,21 @@ jobs:
               private static int kindOf(Class<?> c) {
                   Integer k = KINDS.get(c);
                   if (k != null) return k;
-                  int kind = KIND_OTHER;
                   String name = c.getName();
+                  int kind = KIND_OTHER;
+
                   if (!ViewGroup.class.isAssignableFrom(c) && HANDLE.matcher(name).find()) {
                       kind = KIND_HANDLE;
                       XposedBridge.log("IOSBar: original handle class detected: " + name);
                       KINDS.put(c, kind);
                       hookClass(c);
                       return kind;
+                  } else if (KG_MAIN.matcher(name).find()) {
+                      kind = KIND_KEYGUARD;
+                      XposedBridge.log("IOSBar: lock screen view found: " + name);
+                  } else if (KG_FALLBACK.matcher(name).find()) {
+                      kind = KIND_KEYGUARD_FALLBACK;
+                      XposedBridge.log("IOSBar: lock screen fallback view found: " + name);
                   } else if (INTERESTING.matcher(name).find()) {
                       kind = KIND_LOGGED;
                       XposedBridge.log("IOSBar: candidate view class: " + name);
@@ -520,19 +609,18 @@ jobs:
                   for (Class<?> k = c;
                        k != null && k != View.class && HANDLE.matcher(k.getName()).find();
                        k = k.getSuperclass()) {
-                      Method m;
                       try {
-                          m = k.getDeclaredMethod("onDraw", Canvas.class);
-                      } catch (NoSuchMethodException e) {
-                          continue;
-                      }
-                      if (m != null) {
-                          if (HOOKED.add(k)) {
-                              XposedHelpers.findAndHookMethod(k, "onDraw", Canvas.class, DRAW_HOOK);
-                              XposedBridge.log("IOSBar: hooked onDraw of " + k.getName());
+                          Method m = k.getDeclaredMethod("onDraw", Canvas.class);
+                          if (m != null) {
+                              if (HOOKED.add(k)) {
+                                  XposedHelpers.findAndHookMethod(k, "onDraw", Canvas.class, DRAW_HOOK);
+                                  XposedBridge.log("IOSBar: hooked onDraw of " + k.getName());
+                              }
+                              hooked = true;
+                              break;
                           }
-                          hooked = true;
-                          break;
+                      } catch (NoSuchMethodException e) {
+                          // try the superclass
                       }
                   }
                   if (!hooked) installFallback();
@@ -546,132 +634,206 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
-          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/Overlay.java')"
-          cat > 'app/src/main/java/com/my/iosbar/Overlay.java' <<'IOSBAR_EOF_7f3a'
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/KeyguardHook.java')"
+          cat > 'app/src/main/java/com/my/iosbar/KeyguardHook.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
 
-          import android.content.Context;
-          import android.graphics.PixelFormat;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.view.Gravity;
-          import android.view.WindowManager;
-
-          import java.lang.reflect.Field;
+          import android.view.View;
 
           import de.robv.android.xposed.XposedBridge;
 
-          /** Adds our own iOS-style home indicator window on top of everything (inside SystemUI). */
-          final class Overlay {
-              private Overlay() {
+          /**
+           * Puts the pill INSIDE the lock screen view, so it moves, slides and fades together
+           * with the lock screen (it is part of that view's overlay, not a separate window).
+           */
+          final class KeyguardHook {
+              private KeyguardHook() {
               }
 
-              // Hidden window types (stable across Android versions).
-              private static final int TYPE_NAVIGATION_BAR_PANEL = 2024;
-              private static final int TYPE_SECURE_SYSTEM_OVERLAY = 2015;
-              private static final int TYPE_APPLICATION_OVERLAY = 2038;
+              static final int PRIORITY_FALLBACK = 1;
+              static final int PRIORITY_MAIN = 2;
 
-              private static final int PRIVATE_FLAG_TRUSTED_OVERLAY = 0x20000000;
+              private static View host;
+              private static PillDrawable pill;
+              private static int priority = 0;
 
-              private static volatile boolean showing = false;
-              private static boolean started = false;
+              private static final View.OnLayoutChangeListener LISTENER =
+                      (v, l, t, r, b, ol, ot, or, ob) -> {
+                          if (pill != null && v == host) pill.layoutIn(r - l, b - t);
+                      };
 
-              static boolean isShowing() {
-                  return showing;
-              }
+              static void onAttached(View v, int prio) {
+                  if (v == host || prio < priority) return;
 
-              static synchronized void start(final Context ctx) {
-                  if (started) return;
-                  started = true;
-                  final Handler handler = new Handler(Looper.getMainLooper());
-                  handler.postDelayed(new Runnable() {
-                      int tries = 0;
-
-                      @Override
-                      public void run() {
-                          try {
-                              create(ctx);
-                          } catch (Throwable t) {
-                              XposedBridge.log("IOSBar: create overlay failed (try " + tries + "): " + t);
-                              if (++tries < 10) handler.postDelayed(this, 3000);
-                          }
-                      }
-                  }, 3000);
-              }
-
-              private static void create(Context ctx) {
-                  WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
-                  int[] types = {TYPE_NAVIGATION_BAR_PANEL, TYPE_SECURE_SYSTEM_OVERLAY, TYPE_APPLICATION_OVERLAY};
-                  Throwable last = null;
-
-                  for (int type : types) {
-                      PillView view = new PillView(ctx);
-                      WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                              view.windowWidth(), view.windowHeight(), type,
-                              WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                                      | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                                      | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                                      | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                                      | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-                                      | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
-                              PixelFormat.TRANSLUCENT);
-                      lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-                      lp.setTitle("IOSBarHomeIndicator");
-                      lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-                      lp.setFitInsetsTypes(0);
-                      markTrusted(lp);
+                  if (host != null && pill != null) {
                       try {
-                          wm.addView(view, lp);
-                          showing = true;
-                          XposedBridge.log("IOSBar: pill window added, type=" + type
-                                  + " size=" + view.windowWidth() + "x" + view.windowHeight());
-                          return;
-                      } catch (Throwable t) {
-                          last = t;
-                          XposedBridge.log("IOSBar: addView failed for type " + type + ": " + t);
+                          host.getOverlay().remove(pill);
+                          host.removeOnLayoutChangeListener(LISTENER);
+                      } catch (Throwable ignored) {
                       }
                   }
-                  throw new IllegalStateException("no window type worked: " + last);
-              }
 
-              private static void markTrusted(WindowManager.LayoutParams lp) {
-                  try {
-                      Field f = WindowManager.LayoutParams.class.getDeclaredField("privateFlags");
-                      f.setAccessible(true);
-                      f.setInt(lp, f.getInt(lp) | PRIVATE_FLAG_TRUSTED_OVERLAY);
-                  } catch (Throwable ignored) {
-                      // Not fatal: the window is not touchable anyway.
-                  }
+                  host = v;
+                  priority = prio;
+                  pill = new PillDrawable(v.getContext(),
+                          prio == PRIORITY_MAIN ? PillDrawable.MODE_KEYGUARD : PillDrawable.MODE_KEYGUARD_STRICT);
+                  v.getOverlay().add(pill);
+                  v.addOnLayoutChangeListener(LISTENER);
+                  pill.layoutIn(v.getWidth(), v.getHeight());
+                  XposedBridge.log("IOSBar: lock screen pill attached to " + v.getClass().getName()
+                          + " size=" + v.getWidth() + "x" + v.getHeight());
               }
           }
           IOSBAR_EOF_7f3a
-          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/PillView.java')"
-          cat > 'app/src/main/java/com/my/iosbar/PillView.java' <<'IOSBAR_EOF_7f3a'
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/AppHook.java')"
+          cat > 'app/src/main/java/com/my/iosbar/AppHook.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
 
+          import android.app.Activity;
+          import android.view.View;
+          import android.view.Window;
+
+          import java.util.Map;
+          import java.util.WeakHashMap;
+
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+
+          /**
+           * Runs inside every selected app. The pill is a drawable in the overlay of the app's
+           * DecorView, so it is part of the app window: during the open/close animations it
+           * moves and scales with the app instead of staying glued to the screen edge.
+           *
+           * onResume : hidden, then fades in after the open animation (ENTER_DELAY_MS).
+           * onStop   : hidden again (stays visible during the close animation, which happens before onStop).
+           */
+          final class AppHook {
+              private AppHook() {
+              }
+
+              private static final Map<View, PillDrawable> PILLS = new WeakHashMap<>();
+              private static boolean installed = false;
+
+              static synchronized void install(String pkg) {
+                  if (installed) return;
+                  installed = true;
+
+                  XposedHelpers.findAndHookMethod(Activity.class, "onResume", new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          try {
+                              onResume((Activity) param.thisObject);
+                          } catch (Throwable t) {
+                              XposedBridge.log("IOSBar: onResume failed: " + t);
+                          }
+                      }
+                  });
+
+                  XposedHelpers.findAndHookMethod(Activity.class, "onStop", new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          try {
+                              onStop((Activity) param.thisObject);
+                          } catch (Throwable t) {
+                              XposedBridge.log("IOSBar: onStop failed: " + t);
+                          }
+                      }
+                  });
+
+                  XposedBridge.log("IOSBar: app hooks installed in " + pkg);
+              }
+
+              private static void onResume(Activity a) {
+                  Window w = a.getWindow();
+                  if (w == null || w.isFloating() || a.isFinishing()) return;
+                  View decor = w.peekDecorView();
+                  if (decor == null) return;
+
+                  PillDrawable d = PILLS.get(decor);
+                  if (d == null) {
+                      d = new PillDrawable(a.getApplicationContext(), PillDrawable.MODE_APP);
+                      PILLS.put(decor, d);
+                      decor.getOverlay().add(d);
+                      final PillDrawable fd = d;
+                      decor.addOnLayoutChangeListener(
+                              (v, l, t, r, b, ol, ot, or, ob) -> fd.layoutIn(r - l, b - t));
+                      d.layoutIn(decor.getWidth(), decor.getHeight());
+                      XposedBridge.log("IOSBar: pill added to " + a.getClass().getName());
+                  }
+
+                  d.hideNow();
+                  if (a.isInMultiWindowMode() || a.isInPictureInPictureMode()) return;
+                  d.showAfter(Config.ENTER_DELAY_MS);
+              }
+
+              private static void onStop(Activity a) {
+                  Window w = a.getWindow();
+                  if (w == null) return;
+                  View decor = w.peekDecorView();
+                  if (decor == null) return;
+                  PillDrawable d = PILLS.get(decor);
+                  if (d != null) d.hideNow();
+              }
+          }
+          IOSBAR_EOF_7f3a
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/PillDrawable.java')"
+          cat > 'app/src/main/java/com/my/iosbar/PillDrawable.java' <<'IOSBAR_EOF_7f3a'
+          package com.my.iosbar;
+
+          import android.animation.ValueAnimator;
+          import android.app.KeyguardManager;
           import android.content.Context;
           import android.content.res.Configuration;
           import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.ColorFilter;
           import android.graphics.Paint;
+          import android.graphics.PixelFormat;
+          import android.graphics.Rect;
+          import android.graphics.drawable.Drawable;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.os.SystemClock;
           import android.util.DisplayMetrics;
-          import android.view.View;
-          import android.view.WindowInsets;
           import android.view.animation.DecelerateInterpolator;
 
-          import de.robv.android.xposed.XposedBridge;
+          /** The iOS home indicator, drawn into the overlay of a view (app DecorView or lock screen). */
+          final class PillDrawable extends Drawable {
+              static final int MODE_APP = 0;
+              /** Lock screen: hidden only when the screen is off (AOD). */
+              static final int MODE_KEYGUARD = 1;
+              /** Lock screen fallback host: also hidden when the keyguard is not locked. */
+              static final int MODE_KEYGUARD_STRICT = 2;
 
-          /** The iOS home indicator: a solid rounded pill, pure white by default. */
-          final class PillView extends View {
               private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private final Context ctx;
+              private final int mode;
+              private final PowerManager pm;
+              private final KeyguardManager km;
               private final float pillW;
               private final float pillH;
               private final float bottom;
 
-              private boolean sawNavVisible = false;
-              private boolean dimmed = false;
+              private int alpha = 255;
+              private ValueAnimator anim;
+              private long lastCheck = 0;
+              private boolean lastOk = true;
 
-              PillView(Context context) {
-                  super(context);
+              private final Runnable showRunnable = new Runnable() {
+                  @Override
+                  public void run() {
+                      fadeTo(255);
+                  }
+              };
+
+              PillDrawable(Context context, int mode) {
+                  this.ctx = context;
+                  this.mode = mode;
+                  this.pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                  this.km = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
                   DisplayMetrics dm = context.getResources().getDisplayMetrics();
                   float s = Config.SCALE_BY_SCREEN_WIDTH
                           ? Math.min(dm.widthPixels, dm.heightPixels) / Config.REF_WIDTH_PT
@@ -681,54 +843,98 @@ jobs:
                   bottom = Config.BOTTOM_PT * s;
               }
 
-              int windowWidth() {
-                  return (int) Math.ceil(pillW) + 4;
+              /** Positions the pill at the bottom centre of a host view of size w x h. */
+              void layoutIn(int w, int h) {
+                  if (w <= 0 || h <= 0) return;
+                  int left = Math.round((w - pillW) / 2f);
+                  int top = Math.round(h - bottom - pillH);
+                  setBounds(left, top, left + Math.round(pillW), top + Math.round(pillH));
               }
 
-              int windowHeight() {
-                  return (int) Math.ceil(bottom + pillH) + 2;
+              void hideNow() {
+                  handler.removeCallbacks(showRunnable);
+                  cancelAnim();
+                  setAlpha(0);
               }
 
-              private int pillColor() {
+              void showAfter(long delayMs) {
+                  handler.removeCallbacks(showRunnable);
+                  handler.postDelayed(showRunnable, delayMs);
+              }
+
+              private void fadeTo(int target) {
+                  cancelAnim();
+                  anim = ValueAnimator.ofInt(alpha, target);
+                  anim.setDuration(Config.FADE_MS);
+                  anim.setInterpolator(new DecelerateInterpolator());
+                  anim.addUpdateListener(a -> setAlpha((Integer) a.getAnimatedValue()));
+                  anim.start();
+              }
+
+              private void cancelAnim() {
+                  if (anim != null) {
+                      anim.cancel();
+                      anim = null;
+                  }
+              }
+
+              private int baseColor() {
                   if (Config.COLOR_MODE == Config.COLOR_BLACK) return 0xFF000000;
                   if (Config.COLOR_MODE == Config.COLOR_AUTO_NIGHT) {
-                      int mode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-                      return mode == Configuration.UI_MODE_NIGHT_YES ? 0xFFFFFFFF : 0xFF000000;
+                      int m = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+                      return m == Configuration.UI_MODE_NIGHT_YES ? 0xFFFFFFFF : 0xFF000000;
                   }
                   return 0xFFFFFFFF;
               }
 
-              @Override
-              protected void onDraw(Canvas canvas) {
-                  float left = (getWidth() - pillW) / 2f;
-                  float top = getHeight() - bottom - pillH;
-                  paint.setColor(pillColor());
-                  canvas.drawRoundRect(left, top, left + pillW, top + pillH, pillH / 2f, pillH / 2f, paint);
-              }
-
-              @Override
-              public WindowInsets onApplyWindowInsets(WindowInsets insets) {
-                  try {
-                      boolean navVisible = insets.isVisible(WindowInsets.Type.navigationBars());
-                      if (navVisible) sawNavVisible = true;
-                      // Only dim after we have seen the bar visible at least once, so a wrong
-                      // signal can never leave the pill permanently transparent.
-                      setDimmed(sawNavVisible && !navVisible);
-                  } catch (Throwable t) {
-                      XposedBridge.log("IOSBar: insets check failed: " + t);
+              private boolean environmentOk() {
+                  if (mode == MODE_APP) return true;
+                  long now = SystemClock.uptimeMillis();
+                  if (now - lastCheck > 200) {
+                      lastCheck = now;
+                      boolean ok = true;
+                      try {
+                          if (pm != null && !pm.isInteractive()) ok = false;
+                          if (ok && mode == MODE_KEYGUARD_STRICT && km != null && !km.isKeyguardLocked()) ok = false;
+                      } catch (Throwable ignored) {
+                      }
+                      lastOk = ok;
                   }
-                  return super.onApplyWindowInsets(insets);
+                  return lastOk;
               }
 
-              private void setDimmed(boolean dim) {
-                  if (dim == dimmed) return;
-                  dimmed = dim;
-                  XposedBridge.log("IOSBar: fullscreen dim=" + dim);
-                  animate().cancel();
-                  animate().alpha(dim ? Config.FULLSCREEN_ALPHA : 1f)
-                          .setDuration(Config.FADE_MS)
-                          .setInterpolator(new DecelerateInterpolator())
-                          .start();
+              @Override
+              public void draw(Canvas canvas) {
+                  if (alpha <= 0) return;
+                  Rect b = getBounds();
+                  if (b.isEmpty()) return;
+                  if (!environmentOk()) return;
+                  int base = baseColor();
+                  paint.setColor(base);
+                  paint.setAlpha(Math.round(Color.alpha(base) * alpha / 255f));
+                  float r = b.height() / 2f;
+                  canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, r, r, paint);
+              }
+
+              @Override
+              public void setAlpha(int a) {
+                  if (a == alpha) return;
+                  alpha = a;
+                  invalidateSelf();
+              }
+
+              @Override
+              public int getAlpha() {
+                  return alpha;
+              }
+
+              @Override
+              public void setColorFilter(ColorFilter colorFilter) {
+              }
+
+              @Override
+              public int getOpacity() {
+                  return PixelFormat.TRANSLUCENT;
               }
           }
           IOSBAR_EOF_7f3a
@@ -856,6 +1062,6 @@ jobs:
         with:
           tag_name: build-${{ github.run_number }}
           name: IOSBar build ${{ github.run_number }}
-          body: Signed APK ready to install. Enable it in LSPosed (scope System UI) and reboot.
+          body: Signed APK ready to install. Enable it in LSPosed (scope System UI + your apps, not the launcher) and reboot.
           files: IOSBar.apk
           make_latest: true
