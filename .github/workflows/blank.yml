@@ -18,6 +18,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           mkdir -p iosbar
           cd iosbar
+
           mkdir -p "$(dirname 'settings.gradle')"
           cat > 'settings.gradle' <<'IOSBAR_EOF_7f3a'
           pluginManagement {
@@ -36,18 +37,21 @@ jobs:
           rootProject.name = 'IOSBar'
           include ':app', ':xposed-stub'
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'build.gradle')"
           cat > 'build.gradle' <<'IOSBAR_EOF_7f3a'
           plugins {
               id 'com.android.application' version '8.7.3' apply false
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'gradle.properties')"
           cat > 'gradle.properties' <<'IOSBAR_EOF_7f3a'
           org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
           android.useAndroidX=false
           android.nonTransitiveRClass=true
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname '.gitignore')"
           cat > '.gitignore' <<'IOSBAR_EOF_7f3a'
           .gradle/
@@ -56,17 +60,18 @@ jobs:
           *.iml
           .idea/
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'xposed-stub/build.gradle')"
           cat > 'xposed-stub/build.gradle' <<'IOSBAR_EOF_7f3a'
           plugins {
               id 'java-library'
           }
-
           java {
               sourceCompatibility = JavaVersion.VERSION_17
               targetCompatibility = JavaVersion.VERSION_17
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/build.gradle')"
           cat > 'app/build.gradle' <<'IOSBAR_EOF_7f3a'
           plugins {
@@ -120,12 +125,12 @@ jobs:
           }
           IOSBAR_EOF_7f3a
 
-
       - name: Write Xposed stubs
         run: |
           cd "$GITHUB_WORKSPACE"
           mkdir -p iosbar
           cd iosbar
+
           mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/IXposedHookLoadPackage.java')"
           cat > 'xposed-stub/src/main/java/de/robv/android/xposed/IXposedHookLoadPackage.java' <<'IOSBAR_EOF_7f3a'
           package de.robv.android.xposed;
@@ -136,6 +141,7 @@ jobs:
               void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable;
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XC_MethodHook.java')"
           cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XC_MethodHook.java' <<'IOSBAR_EOF_7f3a'
           package de.robv.android.xposed;
@@ -184,6 +190,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XposedBridge.java')"
           cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XposedBridge.java' <<'IOSBAR_EOF_7f3a'
           package de.robv.android.xposed;
@@ -212,6 +219,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XposedHelpers.java')"
           cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XposedHelpers.java' <<'IOSBAR_EOF_7f3a'
           package de.robv.android.xposed;
@@ -233,6 +241,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XSharedPreferences.java')"
           cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XSharedPreferences.java' <<'IOSBAR_EOF_7f3a'
           package de.robv.android.xposed;
@@ -254,6 +263,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/callbacks/XC_LoadPackage.java')"
           cat > 'xposed-stub/src/main/java/de/robv/android/xposed/callbacks/XC_LoadPackage.java' <<'IOSBAR_EOF_7f3a'
           package de.robv.android.xposed.callbacks;
@@ -267,6 +277,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           # Compile-time stubs of hidden framework classes (never packaged: compileOnly).
           # The real classes always win at runtime; at compile time android.jar wins when it has them.
           mkdir -p "$(dirname 'xposed-stub/src/main/java/android/os/Looper.java')"
@@ -276,6 +287,7 @@ jobs:
           public final class Looper {
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'xposed-stub/src/main/java/android/view/InputEvent.java')"
           cat > 'xposed-stub/src/main/java/android/view/InputEvent.java' <<'IOSBAR_EOF_7f3a'
           package android.view;
@@ -283,6 +295,7 @@ jobs:
           public abstract class InputEvent {
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'xposed-stub/src/main/java/android/view/InputChannel.java')"
           cat > 'xposed-stub/src/main/java/android/view/InputChannel.java' <<'IOSBAR_EOF_7f3a'
           package android.view;
@@ -290,6 +303,7 @@ jobs:
           public final class InputChannel {
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'xposed-stub/src/main/java/android/view/InputEventReceiver.java')"
           cat > 'xposed-stub/src/main/java/android/view/InputEventReceiver.java' <<'IOSBAR_EOF_7f3a'
           package android.view;
@@ -311,15 +325,16 @@ jobs:
           }
           IOSBAR_EOF_7f3a
 
-
       - name: Write app sources and resources
         run: |
           cd "$GITHUB_WORKSPACE"
           mkdir -p iosbar
           cd iosbar
+
           # v3: no per-app hooks any more (SystemUI only), remove stale copies
           rm -f app/src/main/java/com/my/iosbar/Overlay.java
           rm -f app/src/main/java/com/my/iosbar/AppHook.java
+
           mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
           cat > 'app/src/main/AndroidManifest.xml' <<'IOSBAR_EOF_7f3a'
           <?xml version="1.0" encoding="utf-8"?>
@@ -356,10 +371,12 @@ jobs:
               </application>
           </manifest>
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/assets/xposed_init')"
           cat > 'app/src/main/assets/xposed_init' <<'IOSBAR_EOF_7f3a'
           com.my.iosbar.MainHook
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/res/values/arrays.xml')"
           cat > 'app/src/main/res/values/arrays.xml' <<'IOSBAR_EOF_7f3a'
           <?xml version="1.0" encoding="utf-8"?>
@@ -369,6 +386,7 @@ jobs:
               </string-array>
           </resources>
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/res/values/strings.xml')"
           cat > 'app/src/main/res/values/strings.xml' <<'IOSBAR_EOF_7f3a'
           <?xml version="1.0" encoding="utf-8"?>
@@ -381,6 +399,7 @@ jobs:
               <string name="instructions">الخطوات:\n\n1) افتح LSPosed ← الوحدات ← فعّل IOSBar\n\n2) حدّد النطاق «واجهة النظام» (System UI) فقط، ولا تحدّد أي تطبيق آخر. الشريط يظهر تلقائياً في كل التطبيقات وفي قفل الشاشة وشاشة إدخال الرمز، ولا يظهر في الشاشة الرئيسية.\n\n3) أعد تشغيل الهاتف (ضروري بعد كل تحديث)\n\nتغيير الإعدادات يطبّق عند التنقل بين التطبيقات، وفي قفل الشاشة بعد إطفائها وتشغيلها.\n\nالوحدة تعطّل «Gesture hint» وتخفي شريط سامسونج الأصلي تلقائياً. الإيماءات تبقى تعمل.\n\nإذا لم يظهر شيء: افتح LSPosed ← السجلات وابحث عن «IOSBar» وأرسل لي السطور.</string>
           </resources>
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/res/drawable/ic_launcher.xml')"
           cat > 'app/src/main/res/drawable/ic_launcher.xml' <<'IOSBAR_EOF_7f3a'
           <?xml version="1.0" encoding="utf-8"?>
@@ -397,6 +416,7 @@ jobs:
                   android:pathData="M25,50 h58 a4,4 0 0 1 0,8 h-58 a4,4 0 0 1 0,-8 z" />
           </vector>
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/Config.java')"
           cat > 'app/src/main/java/com/my/iosbar/Config.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -438,6 +458,7 @@ jobs:
               static final int TIMING_UNIT_MS = 400;
               static final int TIMING_MIN = -100;
               static final int TIMING_MAX = 200;
+
               /** Durations: 0% = base value, negative = faster, positive = slower. */
               static final int SPEED_MIN = -80;
               static final int SPEED_MAX = 300;
@@ -446,15 +467,16 @@ jobs:
 
               /** Assumed open animation length (SystemUI cannot measure it any more). */
               static final long DEFAULT_OPEN_MS = 400;
+
               /** A resume this soon after another screen of the same app paused = navigation inside the app. */
               static final long INTERNAL_NAV_MS = 600;
+
               /** Height of the bottom strip where the system home gesture starts. */
               static final float GESTURE_EDGE_DP = 40f;
               /** A finger that started in that strip and moved more than this = a system gesture begins: pill hides at once. */
               static final float GESTURE_SLOP_DP = 8f;
               /** After a bottom gesture ended and the same app is still in front, the pill returns after this. */
               static final long GESTURE_RECHECK_MS = 900;
-
               /** How often SystemUI checks which app is in front (only while the screen is on). */
               static final long POLL_MS = 250;
 
@@ -470,11 +492,10 @@ jobs:
                   return Math.max(min, Math.min(max, v));
               }
 
-              /** Fullscreen apps (system bars hidden): the pill dims this long after fullscreen starts. */
+              /** Fullscreen apps (system bars hidden): the pill fades out this long after fullscreen starts. */
               static final long DIM_DELAY_MS = 3000;
-              /** Opacity of the dimmed pill (1 = no dimming, 0 = invisible). */
-              static final float FULLSCREEN_ALPHA = 0.35f;
-
+              /** Opacity of the pill once hidden in fullscreen (1 = no change, 0 = fully invisible). */
+              static final float FULLSCREEN_ALPHA = 0f;
               /** Monitor loop (kept for reference). */
               static final long TICK_MS = 500;
 
@@ -497,7 +518,6 @@ jobs:
               static final String BOUNCER_NAME_REGEX =
                       "\\.(KeyguardSecurityContainer|KeyguardSecurityViewFlipper|KeyguardHostView|BouncerContainer"
                               + "|Keyguard\\w*(PIN|Pin|Password|Pattern)\\w*View)$";
-
               /** Views matching this are only logged once, to help debugging. */
               static final String LOG_NAME_REGEX = "(?i)navi|handle|gesture|navbar|hint|keyguard";
 
@@ -515,6 +535,7 @@ jobs:
               };
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/Prefs.java')"
           cat > 'app/src/main/java/com/my/iosbar/Prefs.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -562,6 +583,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/MainHook.java')"
           cat > 'app/src/main/java/com/my/iosbar/MainHook.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -605,6 +627,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/SystemUiHook.java')"
           cat > 'app/src/main/java/com/my/iosbar/SystemUiHook.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -673,6 +696,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/HandleHook.java')"
           cat > 'app/src/main/java/com/my/iosbar/HandleHook.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -717,7 +741,6 @@ jobs:
               private static final Map<Class<?>, Integer> KINDS = new ConcurrentHashMap<>();
               private static final Set<Class<?>> HOOKED = ConcurrentHashMap.newKeySet();
               private static final Set<Class<?>> INTENSITY_HOOKED = ConcurrentHashMap.newKeySet();
-
               private static boolean installed = false;
 
               private static final XC_MethodHook DRAW_HOOK = new XC_MethodHook() {
@@ -745,6 +768,7 @@ jobs:
               static synchronized void install() {
                   if (installed) return;
                   installed = true;
+
                   XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
                       @Override
                       protected void afterHookedMethod(MethodHookParam param) {
@@ -773,7 +797,6 @@ jobs:
                   if (k != null) return k;
                   String name = c.getName();
                   int kind = KIND_OTHER;
-
                   if (!ViewGroup.class.isAssignableFrom(c) && HANDLE.matcher(name).find()) {
                       kind = KIND_HANDLE;
                       XposedBridge.log("IOSBar: original handle class detected: " + name);
@@ -841,6 +864,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/KeyguardHook.java')"
           cat > 'app/src/main/java/com/my/iosbar/KeyguardHook.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -862,7 +886,7 @@ jobs:
           /**
            * Puts the pill INSIDE the lock screen views, so it moves, slides and fades together
            * with them (it is part of the view's overlay, not a separate window).
-           * MAIN  = the lock screen view (moves while unlocking).
+           * MAIN = the lock screen view (moves while unlocking).
            * SHADE = the window root; its pill is drawn above everything, but only while the PIN screen is visible.
            */
           final class KeyguardHook {
@@ -991,6 +1015,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/PillView.java')"
           cat > 'app/src/main/java/com/my/iosbar/PillView.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -1083,7 +1108,7 @@ jobs:
                   animate().alpha(to).setDuration(ms).setInterpolator(EASE).start();
               }
 
-              /** Smooth dim / undim (fullscreen apps). */
+              /** Smooth fade-out / fade-in (fullscreen apps). */
               void setDimmed(boolean d) {
                   if (d == dimOn) return;
                   dimOn = d;
@@ -1105,6 +1130,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/GestureWatcher.java')"
           cat > 'app/src/main/java/com/my/iosbar/GestureWatcher.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -1204,6 +1230,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/OverlayHost.java')"
           cat > 'app/src/main/java/com/my/iosbar/OverlayHost.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -1243,6 +1270,7 @@ jobs:
               }
 
               private static final Handler H = new Handler(Looper.getMainLooper());
+
               private static PillView pill;
               private static KeyguardManager km;
               private static PowerManager pm;
@@ -1288,6 +1316,9 @@ jobs:
                   gestureHidden = false;
                   if (active && !curPkg.isEmpty() && pill != null) {
                       Prefs.refresh();
+                      pill.setDimmed(false);
+                      H.removeCallbacks(DIM);
+                      if (fullscreen) H.postDelayed(DIM, Config.DIM_DELAY_MS);
                       pill.show(Prefs.inMs());
                   }
               };
@@ -1318,7 +1349,6 @@ jobs:
 
                       WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
                       pill = new PillView(app);
-
                       WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                               pill.w, pill.windowHeight(),
                               2024, // TYPE_NAVIGATION_BAR_PANEL
@@ -1460,7 +1490,7 @@ jobs:
                   return 1;
               }
 
-              /** Immersive apps (system bars hidden): the pill dims after a while. */
+              /** Immersive apps (system bars hidden): the pill fades out after a while. */
               private static void checkFullscreen() {
                   if (pill == null) return;
                   WindowInsets ins = pill.getRootWindowInsets();
@@ -1511,6 +1541,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/PillDrawable.java')"
           cat > 'app/src/main/java/com/my/iosbar/PillDrawable.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -1742,6 +1773,7 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
+
           mkdir -p "$(dirname 'app/src/main/java/com/my/iosbar/MainActivity.java')"
           cat > 'app/src/main/java/com/my/iosbar/MainActivity.java' <<'IOSBAR_EOF_7f3a'
           package com.my.iosbar;
@@ -1785,7 +1817,6 @@ jobs:
               @Override
               protected void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-
                   try {
                       // LSPosed makes this readable by the hooked processes
                       prefs = getSharedPreferences(Config.PREFS, Context.MODE_WORLD_READABLE);
@@ -1852,11 +1883,11 @@ jobs:
                   bar.setMax(max);
                   int value = Config.clamp(prefs.getInt(key, 0), min, max);
                   bar.setProgress(value);
-                  label.setText("\n" + title + ": " + value + "%  (" + d.text(value) + ")");
+                  label.setText("\n" + title + ": " + value + "% (" + d.text(value) + ")");
                   bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                       @Override
                       public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
-                          label.setText("\n" + title + ": " + p + "%  (" + d.text(p) + ")");
+                          label.setText("\n" + title + ": " + p + "% (" + d.text(p) + ")");
                           prefs.edit().putInt(key, p).apply();
                       }
 
@@ -1901,7 +1932,6 @@ jobs:
               }
           }
           IOSBAR_EOF_7f3a
-
 
       - name: Write signing key
         run: |
@@ -1955,7 +1985,6 @@ jobs:
           Ayker6w1aopQoGiDCV6gtQt7IYJ/GB467gWRc5YwTTAxMA0GCWCGSAFlAwQCAQUABCD6v2GlT07m
           kxb2Upjkm6Ao6Bu6fCtprr+r2LG2uYJGlgQU910u3Xoh3xZ4ohaPTilsymc0k1UCAicQ
           IOSBAR_B64
-
 
       - uses: actions/setup-java@v4
         with:
