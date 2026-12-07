@@ -1,306 +1,2206 @@
-name: Build Combined iOS UI Module
+name: Build iOS Adds APK
 
 on:
   push:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout full repository history
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - uses: actions/checkout@v4
 
-      - name: Set up Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.10.2'
-
-      - name: Reconstruct and merge original feature sources
-        shell: bash
+      - name: Write Gradle project files
         run: |
-          set -euo pipefail
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p iosadds
+          cd iosadds
 
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-          import subprocess
-          import textwrap
+          mkdir -p "$(dirname 'settings.gradle')"
+          cat > 'settings.gradle' <<'IOSADDS_EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'iOSAdds'
+          include ':app', ':xposed-stub'
+          IOSADDS_EOF
 
-          REPO_ROOT = Path.cwd()
-          PROJECT = REPO_ROOT / "iosbar"
+          mkdir -p "$(dirname 'build.gradle')"
+          cat > 'build.gradle' <<'IOSADDS_EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          IOSADDS_EOF
 
-          IOSBAR_COMMIT = "8b0f3b427ef16372c6319b534c92b8869cb34bfc"
-          BARSPACING_COMMIT = "c62f962037755870828e1a6751255606c33a11fa"
+          mkdir -p "$(dirname 'gradle.properties')"
+          cat > 'gradle.properties' <<'IOSADDS_EOF'
+          org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+          android.useAndroidX=false
+          android.nonTransitiveRClass=true
+          IOSADDS_EOF
 
-          def workflow_at(commit):
-              return subprocess.check_output(
-                  ["git", "show", f"{commit}:.github/workflows/blank.yml"],
-                  text=True,
-                  encoding="utf-8"
-              )
+          mkdir -p "$(dirname '.gitignore')"
+          cat > '.gitignore' <<'IOSADDS_EOF'
+          .gradle/
+          build/
+          local.properties
+          *.iml
+          .idea/
+          IOSADDS_EOF
 
-          def extract_generated_files(source):
-              pattern = re.compile(
-                  r"""cat > ['"]([^'"]+)['"] <<['"]([^'"]+)['"]\r?\n(.*?)\r?\n\s*\2""",
-                  re.DOTALL
-              )
-              result = {}
-              for match in pattern.finditer(source):
-                  path, body = match.group(1), match.group(3)
-                  result[path] = textwrap.dedent(body).rstrip() + "\n"
-              return result
+          mkdir -p "$(dirname 'xposed-stub/build.gradle')"
+          cat > 'xposed-stub/build.gradle' <<'IOSADDS_EOF'
+          plugins {
+              id 'java-library'
+          }
+          java {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+          }
+          IOSADDS_EOF
 
-          iosbar_source = extract_generated_files(workflow_at(IOSBAR_COMMIT))
-          barspacing_source = extract_generated_files(workflow_at(BARSPACING_COMMIT))
+          mkdir -p "$(dirname 'app/build.gradle')"
+          cat > 'app/build.gradle' <<'IOSADDS_EOF'
+          plugins {
+              id 'com.android.application'
+          }
 
-          required_iosbar = [
-              "settings.gradle",
-              "build.gradle",
-              "app/build.gradle",
-              "app/src/main/AndroidManifest.xml",
-              "app/src/main/assets/xposed_init",
-              "app/src/main/java/com/my/iosbar/MainHook.java",
-              "app/src/main/java/com/my/iosbar/MainActivity.java",
-              "app/src/main/java/com/my/iosbar/SystemUiHook.java",
-              "app/src/main/java/com/my/iosbar/HandleHook.java",
-              "app/src/main/java/com/my/iosbar/KeyguardHook.java",
-              "app/src/main/java/com/my/iosbar/OverlayHost.java",
-          ]
-          required_barspacing = [
-              "app/src/main/java/com/my/barspacing/Hook.java",
-              "app/src/main/java/com/my/barspacing/NotchView.java",
-              "app/src/main/java/com/my/barspacing/MainActivity.java",
-          ]
+          def runNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
 
-          for path in required_iosbar:
-              if path not in iosbar_source:
-                  raise SystemExit(f"Missing original iOSBar source file: {path}")
-          for path in required_barspacing:
-              if path not in barspacing_source:
-                  raise SystemExit(f"Missing original BarSpacing source file: {path}")
+          android {
+              namespace 'com.my.iosadds'
+              compileSdk 35
 
-          if PROJECT.exists():
-              import shutil
-              shutil.rmtree(PROJECT)
-          PROJECT.mkdir(parents=True)
+              defaultConfig {
+                  applicationId 'com.my.iosadds'
+                  minSdk 31
+                  targetSdk 35
+                  versionCode runNumber
+                  versionName "1.0.${runNumber}"
+              }
 
-          def write_project_file(relative_path, content):
-              destination = PROJECT / relative_path
-              destination.parent.mkdir(parents=True, exist_ok=True)
-              destination.write_text(content, encoding="utf-8")
+              signingConfigs {
+                  release {
+                      storeFile rootProject.file('keystore/iosbar.jks')
+                      storePassword 'iosbar123'
+                      keyAlias 'iosbar'
+                      keyPassword 'iosbar123'
+                  }
+              }
 
-          # Keep the complete original iOSBar app, Gradle setup and compile-time Xposed stubs.
-          for relative_path, content in iosbar_source.items():
-              write_project_file(relative_path, content)
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
 
-          # Add the original BarSpacing hook with its font hook call removed.
-          hook = barspacing_source["app/src/main/java/com/my/barspacing/Hook.java"]
-          hook, replacements = re.subn(
-              r"try\s*\{\s*FontHook\.install\(p\);\s*\}\s*"
-              r"catch\s*\(Throwable t\)\s*\{\s*"
-              r"XposedBridge\.log\(\"BarSpacing font: \"\s*\+\s*t\);\s*\}\s*",
-              "",
-              hook,
-              count=1
-          )
-          if replacements != 1 or "FontHook" in hook or re.search(r"\bfont\b", hook, re.I):
-              raise SystemExit("Could not safely remove the BarSpacing font hook")
-          write_project_file("app/src/main/java/com/my/barspacing/Hook.java", hook)
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
 
-          # Add the original notch drawing implementation unchanged.
-          write_project_file(
-              "app/src/main/java/com/my/barspacing/NotchView.java",
-              barspacing_source["app/src/main/java/com/my/barspacing/NotchView.java"]
-          )
+              lint {
+                  abortOnError false
+                  checkReleaseBuilds false
+              }
+          }
 
-          # Turn the original BarSpacing settings screen into a second screen in the same APK.
-          activity = barspacing_source["app/src/main/java/com/my/barspacing/MainActivity.java"]
-          if "// ---------- fonts ----------" not in activity:
-              raise SystemExit("Could not locate the original BarSpacing font section")
-          activity = activity.split("// ---------- fonts ----------", 1)[0]
-          activity = activity.replace(
-              "public class MainActivity extends Activity",
-              "public class BarSpacingActivity extends Activity",
-              1
-          )
-          activity, removed_calls = re.subn(
-              r"^\s*addFontSection\(box\);\s*$",
-              "",
-              activity,
-              count=1,
-              flags=re.MULTILINE
-          )
-          if removed_calls != 1:
-              raise SystemExit("Could not remove the font settings screen")
+          dependencies {
+              // Xposed API stubs: compile-time only, the real classes are provided by LSPosed at runtime.
+              compileOnly project(':xposed-stub')
+          }
+          IOSADDS_EOF
 
-          activity = activity.replace(
-              "box.addView(reset);",
-              "box.addView(reset);\n"
-              "Button restart = new Button(this);\n"
-              "restart.setText(\"إعادة تشغيل واجهة النظام (SystemUI)\");\n"
-              "restart.setOnClickListener(b -> run(\"pkill -f 'com.android.system[u]i'\", false));\n"
-              "box.addView(restart);",
-              1
-          )
-          activity = re.sub(
-              r"^\s*private void saveStr\(String key, String value\).*?\n",
-              "",
-              activity,
-              count=1,
-              flags=re.MULTILINE
-          )
-          activity = re.sub(
-              r"^import android\.app\.AlertDialog;\s*\n",
-              "",
-              activity,
-              flags=re.MULTILINE
-          )
-          activity = re.sub(
-              r"^import android\.content\.pm\..*;\s*\n",
-              "",
-              activity,
-              flags=re.MULTILINE
-          )
-          activity = re.sub(
-              r"^import java\..*;\s*\n",
-              "",
-              activity,
-              flags=re.MULTILINE
-          )
-          activity = activity.rstrip() + "\n}\n"
-
-          if re.search(r"Font|font|sbs_f", activity):
-              raise SystemExit("Font-related code remains in BarSpacingActivity")
-          if "إعادة تشغيل واجهة النظام (SystemUI)" not in activity:
-              raise SystemExit("SystemUI restart control is missing")
-          write_project_file(
-              "app/src/main/java/com/my/barspacing/BarSpacingActivity.java",
-              activity
-          )
-
-          # Register both LSPosed entry points in the same module.
-          entry_path = PROJECT / "app/src/main/assets/xposed_init"
-          entries = [line.strip() for line in entry_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-          if "com.my.barspacing.Hook" not in entries:
-              entries.append("com.my.barspacing.Hook")
-          entry_path.write_text("\n".join(entries) + "\n", encoding="utf-8")
-
-          # Register the second settings screen in the same Android application.
-          manifest_path = PROJECT / "app/src/main/AndroidManifest.xml"
-          manifest = manifest_path.read_text(encoding="utf-8")
-          if "com.my.barspacing.BarSpacingActivity" not in manifest:
-              manifest = manifest.replace(
-                  "</application>",
-                  '    <activity android:name="com.my.barspacing.BarSpacingActivity" '
-                  'android:exported="false" />\n</application>',
-                  1
-              )
-          manifest_path.write_text(manifest, encoding="utf-8")
-
-          # Add a button to open the BarSpacing controls from the original iOSBar screen.
-          main_path = PROJECT / "app/src/main/java/com/my/iosbar/MainActivity.java"
-          main_activity = main_path.read_text(encoding="utf-8")
-          if "import android.content.Intent;" not in main_activity:
-              main_activity = main_activity.replace(
-                  "import android.content.Context;",
-                  "import android.content.Context;\nimport android.content.Intent;",
-                  1
-              )
-
-          anchor = "        FrameLayout stage = new FrameLayout(this);"
-          button = (
-              "        Button spacing = new Button(this);\n"
-              "        spacing.setText(\"إعدادات المسافات والنوتش\");\n"
-              "        spacing.setOnClickListener(v -> startActivity(\n"
-              "                new Intent(this, com.my.barspacing.BarSpacingActivity.class)));\n"
-              "        box.addView(spacing);\n\n"
-              + anchor
-          )
-          if "com.my.barspacing.BarSpacingActivity" not in main_activity:
-              if anchor not in main_activity:
-                  raise SystemExit("Could not add the BarSpacing settings button")
-              main_activity = main_activity.replace(anchor, button, 1)
-          main_path.write_text(main_activity, encoding="utf-8")
-
-          # Update module description while keeping its SystemUI-only LSPosed scope.
-          strings_path = PROJECT / "app/src/main/res/values/strings.xml"
-          strings = strings_path.read_text(encoding="utf-8")
-          strings = strings.replace(
-              "iOS home indicator inside apps and the lock screen",
-              "iOS home indicator, status bar spacing and iPhone-style notch"
-          )
-          strings = strings.replace(
-              "تغيير الإعدادات يطبّق عند التنقل بين التطبيقات، وفي قفل الشاشة بعد إطفائها وتشغيلها.",
-              "تتضمن الواجهة إعدادات مؤشر iOS وإعدادات المسافات والنوتش. إعدادات المسافات والنوتش تحتاج صلاحية root لتُحفظ."
-          )
-          strings = strings.replace(
-              "2) حدّد النطاق «واجهة النظام» (System UI) فقط، ولا تحدّد أي تطبيق آخر.",
-              "2) حدّد واجهة النظام (System UI) وتطبيق IOSBar نفسه ضمن النطاق؛ لا تحدّد بقية التطبيقات."
-          )
-          strings_path.write_text(strings, encoding="utf-8")
-
-          # The module app is in scope only so its own status indicator can detect LSPosed.
-          scope_path = PROJECT / "app/src/main/res/values/arrays.xml"
-          scope = scope_path.read_text(encoding="utf-8")
-          if "<item>com.my.iosbar</item>" not in scope:
-              scope = scope.replace(
-                  "<item>com.android.systemui</item>",
-                  "<item>com.android.systemui</item><item>com.my.iosbar</item>",
-                  1
-              )
-          scope_path.write_text(scope, encoding="utf-8")
-
-          # Final source-level checks before Gradle is allowed to build.
-          java_files = list((PROJECT / "app/src/main/java").rglob("*.java"))
-          all_java = "\n".join(path.read_text(encoding="utf-8") for path in java_files)
-          forbidden = ["FontHook", "FontApk", "addFontSection", "sbs_font_", "تفعيل تغيير الخط"]
-          for marker in forbidden:
-              if marker in all_java:
-                  raise SystemExit(f"Font-system residue found: {marker}")
-
-          if "com.my.iosbar.MainHook" not in entries or "com.my.barspacing.Hook" not in entries:
-              raise SystemExit("Both LSPosed hooks are not registered")
-          if "com.my.barspacing.BarSpacingActivity" not in manifest:
-              raise SystemExit("BarSpacingActivity is not registered")
-          scope_text = (PROJECT / "app/src/main/res/values/arrays.xml").read_text(encoding="utf-8")
-          if "com.android.systemui" not in scope_text or "com.my.iosbar" not in scope_text:
-              raise SystemExit("SystemUI/module-app scope is incomplete")
-
-          print(f"Generated {len(list(PROJECT.rglob('*')))} project entries")
-          print(f"Generated {len(java_files)} Java source files")
-          print("Font-system removal checks passed")
-          print("Both LSPosed hooks are registered")
-
-          PY
-
-      - name: Prepare Android SDK
+      - name: Write Xposed stubs
         run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-35" "build-tools;35.0.0"
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p iosadds
+          cd iosadds
 
-      - name: Build combined APK
-        working-directory: iosbar
-        run: gradle --no-daemon --stacktrace assembleDebug
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/IXposedHookLoadPackage.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/IXposedHookLoadPackage.java' <<'IOSADDS_EOF'
+          package de.robv.android.xposed;
 
-      - name: Collect APK
-        run: cp iosbar/app/build/outputs/apk/debug/app-debug.apk IOSBar-Combined.apk
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-      - name: Upload combined APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: IOSBar-Combined
-          path: IOSBar-Combined.apk
+          public interface IXposedHookLoadPackage {
+              void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) throws Throwable;
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XC_MethodHook.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XC_MethodHook.java' <<'IOSADDS_EOF'
+          package de.robv.android.xposed;
+
+          import java.lang.reflect.Member;
+
+          public abstract class XC_MethodHook {
+              public XC_MethodHook() {
+              }
+
+              public XC_MethodHook(int priority) {
+              }
+
+              protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+              }
+
+              protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+              }
+
+              public static class MethodHookParam {
+                  public Member method;
+                  public Object thisObject;
+                  public Object[] args;
+
+                  public Object getResult() {
+                      throw new UnsupportedOperationException("stub");
+                  }
+
+                  public void setResult(Object result) {
+                      throw new UnsupportedOperationException("stub");
+                  }
+
+                  public Throwable getThrowable() {
+                      throw new UnsupportedOperationException("stub");
+                  }
+
+                  public void setThrowable(Throwable t) {
+                      throw new UnsupportedOperationException("stub");
+                  }
+              }
+
+              public class Unhook {
+                  public void unhook() {
+                      throw new UnsupportedOperationException("stub");
+                  }
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XposedBridge.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XposedBridge.java' <<'IOSADDS_EOF'
+          package de.robv.android.xposed;
+
+          import java.lang.reflect.Member;
+          import java.util.Set;
+
+          public final class XposedBridge {
+              private XposedBridge() {
+              }
+
+              public static void log(String text) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static void log(Throwable t) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static XC_MethodHook.Unhook hookMethod(Member hookMethod, XC_MethodHook callback) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static Set<XC_MethodHook.Unhook> hookAllMethods(Class<?> hookClass, String methodName, XC_MethodHook callback) {
+                  throw new UnsupportedOperationException("stub");
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XposedHelpers.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XposedHelpers.java' <<'IOSADDS_EOF'
+          package de.robv.android.xposed;
+
+          public final class XposedHelpers {
+              private XposedHelpers() {
+              }
+
+              public static Class<?> findClassIfExists(String className, ClassLoader classLoader) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static XC_MethodHook.Unhook findAndHookMethod(Class<?> clazz, String methodName, Object... parameterTypesAndCallback) {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public static XC_MethodHook.Unhook findAndHookMethod(String className, ClassLoader classLoader, String methodName, Object... parameterTypesAndCallback) {
+                  throw new UnsupportedOperationException("stub");
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/XSharedPreferences.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/XSharedPreferences.java' <<'IOSADDS_EOF'
+          package de.robv.android.xposed;
+
+          public final class XSharedPreferences {
+              public XSharedPreferences(String packageName, String prefFileName) {
+              }
+
+              public void reload() {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public boolean hasFileChanged() {
+                  throw new UnsupportedOperationException("stub");
+              }
+
+              public int getInt(String key, int defValue) {
+                  throw new UnsupportedOperationException("stub");
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/de/robv/android/xposed/callbacks/XC_LoadPackage.java')"
+          cat > 'xposed-stub/src/main/java/de/robv/android/xposed/callbacks/XC_LoadPackage.java' <<'IOSADDS_EOF'
+          package de.robv.android.xposed.callbacks;
+
+          public abstract class XC_LoadPackage {
+              public static final class LoadPackageParam {
+                  public String packageName;
+                  public String processName;
+                  public ClassLoader classLoader;
+                  public boolean isFirstApplication;
+              }
+          }
+          IOSADDS_EOF
+
+          # Compile-time stubs of hidden framework classes (never packaged: compileOnly).
+          # The real classes always win at runtime; at compile time android.jar wins when it has them.
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/android/os/Looper.java')"
+          cat > 'xposed-stub/src/main/java/android/os/Looper.java' <<'IOSADDS_EOF'
+          package android.os;
+
+          public final class Looper {
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/android/view/InputEvent.java')"
+          cat > 'xposed-stub/src/main/java/android/view/InputEvent.java' <<'IOSADDS_EOF'
+          package android.view;
+
+          public abstract class InputEvent {
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/android/view/InputChannel.java')"
+          cat > 'xposed-stub/src/main/java/android/view/InputChannel.java' <<'IOSADDS_EOF'
+          package android.view;
+
+          public final class InputChannel {
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'xposed-stub/src/main/java/android/view/InputEventReceiver.java')"
+          cat > 'xposed-stub/src/main/java/android/view/InputEventReceiver.java' <<'IOSADDS_EOF'
+          package android.view;
+
+          import android.os.Looper;
+
+          public abstract class InputEventReceiver {
+              public InputEventReceiver(InputChannel inputChannel, Looper looper) {
+              }
+
+              public void onInputEvent(InputEvent event) {
+              }
+
+              public final void finishInputEvent(InputEvent event, boolean handled) {
+              }
+
+              public void dispose() {
+              }
+          }
+          IOSADDS_EOF
+
+      - name: Write app sources and resources
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p iosadds
+          cd iosadds
+
+          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
+          cat > 'app/src/main/AndroidManifest.xml' <<'IOSADDS_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <application
+                  android:allowBackup="false"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="@string/app_name"
+                  android:supportsRtl="true"
+                  android:theme="@android:style/Theme.DeviceDefault.DayNight">
+
+                  <meta-data
+                      android:name="xposedmodule"
+                      android:value="true" />
+                  <meta-data
+                      android:name="xposeddescription"
+                      android:value="@string/xposed_description" />
+                  <meta-data
+                      android:name="xposedminversion"
+                      android:value="93" />
+                  <meta-data
+                      android:name="xposedscope"
+                      android:resource="@array/xposed_scope" />
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/assets/xposed_init')"
+          cat > 'app/src/main/assets/xposed_init' <<'IOSADDS_EOF'
+          com.my.iosadds.MainHook
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/res/values/arrays.xml')"
+          cat > 'app/src/main/res/values/arrays.xml' <<'IOSADDS_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string-array name="xposed_scope">
+                  <item>com.android.systemui</item>
+              </string-array>
+          </resources>
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/res/values/strings.xml')"
+          cat > 'app/src/main/res/values/strings.xml' <<'IOSADDS_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="app_name">iOS Adds</string>
+              <string name="xposed_description">iOS home indicator, status bar spacing and notch</string>
+              <string name="status_on">✅ الوحدة تعمل (مفعّلة في LSPosed)</string>
+              <string name="status_off">❌ الوحدة غير مفعّلة بعد</string>
+              <string name="prefs_warning">⚠️ الإعدادات لن تصل للنظام: فعّل الوحدة في LSPosed ثم أعد فتح هذا التطبيق</string>
+              <string name="instructions">الخطوات:\n\n1) احذف الإضافتين القديمتين (IOSBar و Bar Spacing)\n\n2) افتح LSPosed ← الوحدات ← فعّل iOS Adds، وحدّد النطاق «واجهة النظام» (System UI) فقط\n\n3) أعد تشغيل الهاتف (ضروري بعد كل تحديث)\n\n4) امنح التطبيق صلاحية الروت عند طلبها (لإعدادات شريط الحالة والنوتش)\n\nإعدادات الشريط السفلي تطبّق عند التنقل بين التطبيقات، وفي قفل الشاشة بعد إطفائها وتشغيلها. إعدادات شريط الحالة تطبّق فوراً.\n\nإذا لم يظهر شيء: افتح LSPosed ← السجلات وابحث عن «iOSAdds».</string>
+          </resources>
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_launcher.xml')"
+          cat > 'app/src/main/res/drawable/ic_launcher.xml' <<'IOSADDS_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#000000"
+                  android:pathData="M0,0h108v108h-108z" />
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M25,50 h58 a4,4 0 0 1 0,8 h-58 a4,4 0 0 1 0,-8 z" />
+          </vector>
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/Config.java')"
+          cat > 'app/src/main/java/com/my/iosadds/Config.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          /**
+           * iOS home indicator spec. Values are in "points" of a 390pt-wide iPhone:
+           * 134 x 5 pt pill, 8 pt above the bottom edge of the window it lives in.
+           */
+          final class Config {
+              private Config() {
+              }
+
+              static final String MODULE_PACKAGE = "com.my.iosadds";
+              static final String SYSTEMUI_PACKAGE = "com.android.systemui";
+
+              static final float REF_WIDTH_PT = 390f;
+              static final float PILL_WIDTH_PT = 134f;
+              static final float PILL_HEIGHT_PT = 5f;
+              static final float BOTTOM_PT = 8f;
+
+              static final int COLOR_WHITE = 0;
+              static final int COLOR_BLACK = 1;
+              static final int COLOR_AUTO_NIGHT = 2;
+              /** Apps: white on dark content, black on light content, with a smooth transition. */
+              static final int COLOR_AUTO_CONTENT = 3;
+              static final int COLOR_MODE = COLOR_AUTO_CONTENT;
+
+              /** Auto content colour: luminance (0..1) of the area behind the pill. Two thresholds = no flicker. */
+              static final float LUMA_TO_BLACK = 0.62f;
+              static final float LUMA_TO_WHITE = 0.45f;
+
+              /** Settings file and keys (written by MainActivity, read by the hooks). */
+              static final String PREFS = "cfg";
+              static final String KEY_TIMING = "timing_pct";
+              static final String KEY_IN = "in_pct";
+              static final String KEY_OUT = "out_pct";
+
+              /** Timing: 100% = TIMING_UNIT_MS. 0% = exactly when the open animation ends, negative = earlier. */
+              static final int TIMING_UNIT_MS = 400;
+              static final int TIMING_MIN = -100;
+              static final int TIMING_MAX = 200;
+
+              /** Durations: 0% = base value, negative = faster, positive = slower. */
+              static final int SPEED_MIN = -80;
+              static final int SPEED_MAX = 300;
+              static final int BASE_IN_MS = 250;
+              static final int BASE_OUT_MS = 200;
+
+              /** Assumed open animation length (SystemUI cannot measure it any more). */
+              static final long DEFAULT_OPEN_MS = 400;
+
+              /** A resume this soon after another screen of the same app paused = navigation inside the app. */
+              static final long INTERNAL_NAV_MS = 600;
+
+              /** Height of the bottom strip where the system home gesture starts. */
+              static final float GESTURE_EDGE_DP = 40f;
+              /** A finger that started in that strip and moved more than this = a system gesture begins: pill hides at once. */
+              static final float GESTURE_SLOP_DP = 8f;
+              /** After a bottom gesture ended and the same app is still in front, the pill returns after this. */
+              static final long GESTURE_RECHECK_MS = 900;
+              /** How often SystemUI checks which app is in front (only while the screen is on). */
+              static final long POLL_MS = 250;
+
+              static int timingMs(int pct) {
+                  return pct * TIMING_UNIT_MS / 100;
+              }
+
+              static int durationMs(int baseMs, int pct) {
+                  return baseMs * (100 + pct) / 100;
+              }
+
+              static int clamp(int v, int min, int max) {
+                  return Math.max(min, Math.min(max, v));
+              }
+
+              /** Fullscreen apps (system bars hidden): the pill fades out this long after fullscreen starts. */
+              static final long DIM_DELAY_MS = 3000;
+              /** Opacity of the pill once hidden in fullscreen (1 = no change, 0 = fully invisible). */
+              static final float FULLSCREEN_ALPHA = 0f;
+              /** Monitor loop (kept for reference). */
+              static final long TICK_MS = 500;
+
+              /** Other animation durations (ms). */
+              static final int DIM_MS = 700;
+              static final int COLOR_MS = 450;
+
+              /** true: 1pt = shortSide/390 px (same proportions as on iPhone). false: 1pt = 1dp. */
+              static final boolean SCALE_BY_SCREEN_WIDTH = true;
+
+              /** Class names of the original system gesture-handle view (always hidden). */
+              static final String HANDLE_NAME_REGEX =
+                      "NavigationHandle|NavHandle|HomeHandle|GestureHandle|StashedHandle|GestureHint";
+
+              /** Lock screen view that moves while unlocking: our pill lives inside it. */
+              static final String KEYGUARD_MAIN_REGEX = "\\.KeyguardRootView$";
+              /** Window root of the lock screen / PIN screen: hosts the pill that is drawn above the PIN pad. */
+              static final String KEYGUARD_FALLBACK_REGEX = "\\.NotificationShadeWindowView$";
+              /** Views of the PIN / password / pattern screen (the pill is drawn only while one of them is visible). */
+              static final String BOUNCER_NAME_REGEX =
+                      "\\.(KeyguardSecurityContainer|KeyguardSecurityViewFlipper|KeyguardHostView|BouncerContainer"
+                              + "|Keyguard\\w*(PIN|Pin|Password|Pattern)\\w*View)$";
+              /** Views matching this are only logged once, to help debugging. */
+              static final String LOG_NAME_REGEX = "(?i)navi|handle|gesture|navbar|hint|keyguard";
+
+              /** Samsung "Gesture hint" switch (written to 0 inside SystemUI). */
+              static final String[] HINT_KEYS = {"navigation_bar_gesture_hint"};
+
+              /** Apps that never get the pill (home screen etc). Home launchers are also detected automatically. */
+              static final String[] SKIP_PACKAGES = {
+                      "android",
+                      "com.android.systemui",
+                      "com.sec.android.app.launcher",
+                      "com.android.launcher3",
+                      "com.google.android.apps.nexuslauncher",
+                      "com.samsung.android.app.taskedge",
+              };
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/Prefs.java')"
+          cat > 'app/src/main/java/com/my/iosadds/Prefs.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import de.robv.android.xposed.XSharedPreferences;
+          import de.robv.android.xposed.XposedBridge;
+
+          /** Reads the user's settings from inside hooked processes. Never used by MainActivity. */
+          final class Prefs {
+              private Prefs() {
+              }
+
+              private static XSharedPreferences prefs;
+              private static int timing = 0;
+              private static int in = 0;
+              private static int out = 0;
+
+              static synchronized void refresh() {
+                  try {
+                      if (prefs == null) {
+                          prefs = new XSharedPreferences(Config.MODULE_PACKAGE, Config.PREFS);
+                      } else if (prefs.hasFileChanged()) {
+                          prefs.reload();
+                      } else {
+                          return;
+                      }
+                      timing = Config.clamp(prefs.getInt(Config.KEY_TIMING, 0), Config.TIMING_MIN, Config.TIMING_MAX);
+                      in = Config.clamp(prefs.getInt(Config.KEY_IN, 0), Config.SPEED_MIN, Config.SPEED_MAX);
+                      out = Config.clamp(prefs.getInt(Config.KEY_OUT, 0), Config.SPEED_MIN, Config.SPEED_MAX);
+                  } catch (Throwable t) {
+                      XposedBridge.log("iOSAdds: reading settings failed: " + t);
+                  }
+              }
+
+              static int offsetMs() {
+                  return Config.timingMs(timing);
+              }
+
+              static int inMs() {
+                  return Config.durationMs(Config.BASE_IN_MS, in);
+              }
+
+              static int outMs() {
+                  return Config.durationMs(Config.BASE_OUT_MS, out);
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/MainHook.java')"
+          cat > 'app/src/main/java/com/my/iosadds/MainHook.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import de.robv.android.xposed.IXposedHookLoadPackage;
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+          import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+          public class MainHook implements IXposedHookLoadPackage {
+
+              @Override
+              public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+                  try {
+                      String pkg = lpparam.packageName;
+
+                      if (Config.MODULE_PACKAGE.equals(pkg)) {
+                          XposedHelpers.findAndHookMethod(
+                                  Config.MODULE_PACKAGE + ".MainActivity",
+                                  lpparam.classLoader,
+                                  "isModuleActive",
+                                  new XC_MethodHook() {
+                                      @Override
+                                      protected void beforeHookedMethod(MethodHookParam param) {
+                                          param.setResult(Boolean.TRUE);
+                                      }
+                                  });
+                          return;
+                      }
+
+                      // Everything happens inside SystemUI: no hook is ever installed in any other app.
+                      if (Config.SYSTEMUI_PACKAGE.equals(pkg)) {
+                          if (lpparam.processName != null && !lpparam.processName.equals(pkg)) return;
+                          XposedBridge.log("iOSAdds: loaded in SystemUI");
+                          try {
+                              SystemUiHook.install();
+                          } catch (Throwable t) {
+                              XposedBridge.log("iOSAdds: home bar hook failed: " + t);
+                          }
+                          try {
+                              StatusBarHook.install();
+                          } catch (Throwable t) {
+                              XposedBridge.log("iOSAdds: status bar hook failed: " + t);
+                          }
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log("iOSAdds: handleLoadPackage failed: " + t);
+                  }
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/SystemUiHook.java')"
+          cat > 'app/src/main/java/com/my/iosadds/SystemUiHook.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import android.app.Application;
+          import android.app.Instrumentation;
+          import android.content.ContentResolver;
+          import android.content.Context;
+          import android.provider.Settings;
+
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+
+          /** Everything that happens inside the SystemUI process. */
+          final class SystemUiHook {
+              private SystemUiHook() {
+              }
+
+              private static boolean installed = false;
+
+              static synchronized void install() {
+                  if (installed) return;
+                  installed = true;
+
+                  // 1) Samsung handle: always hidden (draw suppression, colour signal, lock screen pill attach).
+                  HandleHook.install();
+
+                  // 2) On SystemUI start: turn Samsung "Gesture hint" off and create the single pill window.
+                  XposedHelpers.findAndHookMethod(Instrumentation.class, "callApplicationOnCreate",
+                          Application.class, new XC_MethodHook() {
+                              @Override
+                              protected void afterHookedMethod(MethodHookParam param) {
+                                  try {
+                                      Application app = (Application) param.args[0];
+                                      if (Config.SYSTEMUI_PACKAGE.equals(app.getPackageName())) {
+                                          disableHint(app);
+                                          Prefs.refresh();
+                                          OverlayHost.install(app);
+                                      }
+                                  } catch (Throwable t) {
+                                      XposedBridge.log("iOSAdds: SystemUI start hook failed: " + t);
+                                  }
+                              }
+                          });
+              }
+
+              private static void disableHint(Context ctx) {
+                  ContentResolver cr = ctx.getContentResolver();
+                  for (String key : Config.HINT_KEYS) {
+                      try {
+                          Settings.Global.putInt(cr, key, 0);
+                          XposedBridge.log("iOSAdds: Global." + key + " -> 0 (now "
+                                  + Settings.Global.getInt(cr, key, -1) + ")");
+                      } catch (Throwable t) {
+                          XposedBridge.log("iOSAdds: Global." + key + " failed: " + t);
+                      }
+                      try {
+                          Settings.Secure.putInt(cr, key, 0);
+                          XposedBridge.log("iOSAdds: Secure." + key + " -> 0 (now "
+                                  + Settings.Secure.getInt(cr, key, -1) + ")");
+                      } catch (Throwable t) {
+                          XposedBridge.log("iOSAdds: Secure." + key + " failed: " + t);
+                      }
+                  }
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/HandleHook.java')"
+          cat > 'app/src/main/java/com/my/iosadds/HandleHook.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import android.graphics.Canvas;
+          import android.view.View;
+          import android.view.ViewGroup;
+
+          import java.lang.reflect.Method;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.regex.Pattern;
+
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+
+          /**
+           * Finds the original system gesture-handle view at runtime and stops it from drawing
+           * (always, everywhere). It also listens to the dark intensity the system sends to that handle
+           * (= whether the app under the bar is light or dark) to pick the pill colour, and spots the
+           * lock screen views that will host our pill.
+           */
+          final class HandleHook {
+              private HandleHook() {
+              }
+
+              private static final int KIND_OTHER = 0;
+              private static final int KIND_HANDLE = 1;
+              private static final int KIND_LOGGED = 2;
+              private static final int KIND_KEYGUARD = 3;
+              private static final int KIND_SHADE = 4;
+              private static final int KIND_BOUNCER = 5;
+
+              private static final Pattern HANDLE = Pattern.compile(Config.HANDLE_NAME_REGEX);
+              private static final Pattern INTERESTING = Pattern.compile(Config.LOG_NAME_REGEX);
+              private static final Pattern KG_MAIN = Pattern.compile(Config.KEYGUARD_MAIN_REGEX);
+              private static final Pattern KG_SHADE = Pattern.compile(Config.KEYGUARD_FALLBACK_REGEX);
+              private static final Pattern KG_BOUNCER = Pattern.compile(Config.BOUNCER_NAME_REGEX);
+
+              private static final Map<Class<?>, Integer> KINDS = new ConcurrentHashMap<>();
+              private static final Set<Class<?>> HOOKED = ConcurrentHashMap.newKeySet();
+              private static final Set<Class<?>> INTENSITY_HOOKED = ConcurrentHashMap.newKeySet();
+              private static boolean installed = false;
+
+              private static final XC_MethodHook DRAW_HOOK = new XC_MethodHook() {
+                  @Override
+                  protected void beforeHookedMethod(MethodHookParam param) {
+                      Object o = param.thisObject;
+                      if (!(o instanceof View)) return;
+                      if (kindOf(o.getClass()) != KIND_HANDLE) return;
+                      param.setResult(null); // draw nothing, ever
+                  }
+              };
+
+              private static final XC_MethodHook INTENSITY_HOOK = new XC_MethodHook() {
+                  @Override
+                  protected void afterHookedMethod(MethodHookParam param) {
+                      try {
+                          float v = (Float) param.args[0];
+                          OverlayHost.onDarkIntensity(v);
+                      } catch (Throwable t) {
+                          XposedBridge.log("iOSAdds: intensity hook failed: " + t);
+                      }
+                  }
+              };
+
+              static synchronized void install() {
+                  if (installed) return;
+                  installed = true;
+
+                  XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          try {
+                              Object o = param.thisObject;
+                              int kind = kindOf(o.getClass());
+                              if (kind == KIND_HANDLE) {
+                                  // cheap per-view hiding, also covers classes without their own onDraw
+                                  ((View) o).setTransitionAlpha(0f);
+                              } else if (kind == KIND_KEYGUARD) {
+                                  KeyguardHook.onMainAttached((View) o);
+                              } else if (kind == KIND_SHADE) {
+                                  KeyguardHook.onShadeAttached((View) o);
+                              } else if (kind == KIND_BOUNCER) {
+                                  KeyguardHook.onBouncerAttached((View) o);
+                              }
+                          } catch (Throwable t) {
+                              XposedBridge.log("iOSAdds: classify failed: " + t);
+                          }
+                      }
+                  });
+              }
+
+              private static int kindOf(Class<?> c) {
+                  Integer k = KINDS.get(c);
+                  if (k != null) return k;
+                  String name = c.getName();
+                  int kind = KIND_OTHER;
+                  if (!ViewGroup.class.isAssignableFrom(c) && HANDLE.matcher(name).find()) {
+                      kind = KIND_HANDLE;
+                      XposedBridge.log("iOSAdds: original handle class detected: " + name);
+                      KINDS.put(c, kind);
+                      hookClass(c);
+                      return kind;
+                  } else if (KG_MAIN.matcher(name).find()) {
+                      kind = KIND_KEYGUARD;
+                      XposedBridge.log("iOSAdds: lock screen view found: " + name);
+                  } else if (KG_SHADE.matcher(name).find()) {
+                      kind = KIND_SHADE;
+                      XposedBridge.log("iOSAdds: lock screen window view found: " + name);
+                  } else if (KG_BOUNCER.matcher(name).find()) {
+                      kind = KIND_BOUNCER;
+                      XposedBridge.log("iOSAdds: PIN screen view found: " + name);
+                  } else if (INTERESTING.matcher(name).find()) {
+                      kind = KIND_LOGGED;
+                      XposedBridge.log("iOSAdds: candidate view class: " + name);
+                  }
+                  KINDS.put(c, kind);
+                  return kind;
+              }
+
+              private static void hookClass(Class<?> c) {
+                  hookIntensity(c);
+                  boolean hooked = false;
+                  for (Class<?> k = c;
+                       k != null && k != View.class && HANDLE.matcher(k.getName()).find();
+                       k = k.getSuperclass()) {
+                      try {
+                          Method m = k.getDeclaredMethod("onDraw", Canvas.class);
+                          if (m != null) {
+                              if (HOOKED.add(k)) {
+                                  XposedHelpers.findAndHookMethod(k, "onDraw", Canvas.class, DRAW_HOOK);
+                                  XposedBridge.log("iOSAdds: hooked onDraw of " + k.getName());
+                              }
+                              hooked = true;
+                              break;
+                          }
+                      } catch (NoSuchMethodException e) {
+                          // try the superclass
+                      }
+                  }
+                  if (!hooked) XposedBridge.log("iOSAdds: no onDraw in " + c.getName() + ", using transparency");
+              }
+
+              /** The system tells the handle how dark the icons must be (0 = white, 1 = black). */
+              private static void hookIntensity(Class<?> c) {
+                  for (Class<?> k = c; k != null && k != View.class && k != Object.class; k = k.getSuperclass()) {
+                      try {
+                          k.getDeclaredMethod("setDarkIntensity", float.class);
+                          if (INTENSITY_HOOKED.add(k)) {
+                              XposedHelpers.findAndHookMethod(k, "setDarkIntensity", float.class, INTENSITY_HOOK);
+                              XposedBridge.log("iOSAdds: hooked setDarkIntensity of " + k.getName());
+                          }
+                          return;
+                      } catch (NoSuchMethodException e) {
+                          // try the superclass
+                      } catch (Throwable t) {
+                          XposedBridge.log("iOSAdds: setDarkIntensity hook failed: " + t);
+                          return;
+                      }
+                  }
+                  XposedBridge.log("iOSAdds: no setDarkIntensity in " + c.getName() + ", pill stays white");
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/KeyguardHook.java')"
+          cat > 'app/src/main/java/com/my/iosadds/KeyguardHook.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.os.Build;
+          import android.view.View;
+          import android.view.ViewParent;
+
+          import java.lang.ref.WeakReference;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          import de.robv.android.xposed.XposedBridge;
+
+          /**
+           * Puts the pill INSIDE the lock screen views, so it moves, slides and fades together
+           * with them (it is part of the view's overlay, not a separate window).
+           * MAIN = the lock screen view (moves while unlocking).
+           * SHADE = the window root; its pill is drawn above everything, but only while the PIN screen is visible.
+           */
+          final class KeyguardHook {
+              private KeyguardHook() {
+              }
+
+              private static final class Slot {
+                  View host;
+                  PillDrawable pill;
+                  View.OnLayoutChangeListener listener;
+
+                  void attach(View v, int mode) {
+                      if (v == host) return;
+                      detach();
+                      final PillDrawable p = new PillDrawable(v.getContext(), mode);
+                      host = v;
+                      pill = p;
+                      listener = (view, l, t, r, b, ol, ot, or, ob) -> p.layoutIn(r - l, b - t);
+                      v.getOverlay().add(p);
+                      v.addOnLayoutChangeListener(listener);
+                      p.layoutIn(v.getWidth(), v.getHeight());
+                  }
+
+                  void detach() {
+                      if (host == null || pill == null) return;
+                      try {
+                          host.getOverlay().remove(pill);
+                          host.removeOnLayoutChangeListener(listener);
+                      } catch (Throwable ignored) {
+                      }
+                      host = null;
+                      pill = null;
+                      listener = null;
+                  }
+              }
+
+              private static final Slot MAIN = new Slot();
+              private static final Slot SHADE = new Slot();
+              private static final List<WeakReference<View>> BOUNCER = new ArrayList<>();
+              private static boolean receiverRegistered = false;
+
+              /** Fades the pill in when the screen turns on and out when it turns off. */
+              private static final BroadcastReceiver SCREEN = new BroadcastReceiver() {
+                  @Override
+                  public void onReceive(Context context, Intent intent) {
+                      PillDrawable pill = MAIN.pill;
+                      if (pill == null) return;
+                      Prefs.refresh();
+                      if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                          pill.hideNow();
+                          pill.show(Prefs.inMs());
+                      } else {
+                          pill.hide(Prefs.outMs());
+                      }
+                  }
+              };
+
+              private static void registerScreenReceiver(Context ctx) {
+                  if (receiverRegistered) return;
+                  try {
+                      IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+                      f.addAction(Intent.ACTION_SCREEN_OFF);
+                      Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+                      if (Build.VERSION.SDK_INT >= 33) {
+                          app.registerReceiver(SCREEN, f, Context.RECEIVER_NOT_EXPORTED);
+                      } else {
+                          app.registerReceiver(SCREEN, f);
+                      }
+                      receiverRegistered = true;
+                  } catch (Throwable t) {
+                      XposedBridge.log("iOSAdds: screen receiver failed: " + t);
+                  }
+              }
+
+              static void onMainAttached(View v) {
+                  MAIN.attach(v, PillDrawable.MODE_KEYGUARD);
+                  registerScreenReceiver(v.getContext());
+                  XposedBridge.log("iOSAdds: lock screen pill attached to " + v.getClass().getName()
+                          + " size=" + v.getWidth() + "x" + v.getHeight());
+              }
+
+              static void onShadeAttached(View v) {
+                  SHADE.attach(v, PillDrawable.MODE_BOUNCER);
+                  registerScreenReceiver(v.getContext());
+                  XposedBridge.log("iOSAdds: PIN screen pill attached to " + v.getClass().getName()
+                          + " size=" + v.getWidth() + "x" + v.getHeight());
+              }
+
+              static void onBouncerAttached(View v) {
+                  synchronized (BOUNCER) {
+                      for (WeakReference<View> r : BOUNCER) {
+                          if (r.get() == v) return;
+                      }
+                      if (BOUNCER.size() >= 12) BOUNCER.remove(0);
+                      BOUNCER.add(new WeakReference<>(v));
+                  }
+              }
+
+              /**
+               * Used by the PIN-screen pill while drawing: show it when a PIN view is visible,
+               * or always if the real lock screen view never showed up on this ROM.
+               */
+              static boolean bouncerGate() {
+                  if (MAIN.host == null) return true;
+                  synchronized (BOUNCER) {
+                      for (WeakReference<View> r : BOUNCER) {
+                          View v = r.get();
+                          if (v != null && shownEnough(v)) return true;
+                      }
+                  }
+                  return false;
+              }
+
+              private static boolean shownEnough(View v) {
+                  if (!v.isAttachedToWindow() || v.getWidth() <= 0) return false;
+                  float a = 1f;
+                  View cur = v;
+                  while (true) {
+                      if (cur.getVisibility() != View.VISIBLE) return false;
+                      a *= cur.getAlpha();
+                      ViewParent p = cur.getParent();
+                      if (!(p instanceof View)) break;
+                      cur = (View) p;
+                  }
+                  return a > 0.6f;
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/PillView.java')"
+          cat > 'app/src/main/java/com/my/iosadds/PillView.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import android.content.Context;
+          import android.graphics.drawable.GradientDrawable;
+          import android.util.DisplayMetrics;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.animation.Interpolator;
+          import android.view.animation.PathInterpolator;
+          import android.widget.FrameLayout;
+
+          /**
+           * The pill shown in the single SystemUI window (apps and everything except the lock screen).
+           * Only alpha animations on GPU layers, so nothing is redrawn while it fades.
+           * show/hide = this view's alpha, dimming = holder alpha, colour = black layer alpha over a white layer.
+           */
+          final class PillView extends FrameLayout {
+              private static final Interpolator EASE = new PathInterpolator(0.42f, 0f, 0.58f, 1f);
+
+              final int w;
+              final int h;
+              final int bottom;
+
+              private final FrameLayout holder;
+              private final View black;
+              private boolean blackOn = false;
+              private boolean dimOn = false;
+
+              PillView(Context c) {
+                  super(c);
+                  DisplayMetrics dm = c.getResources().getDisplayMetrics();
+                  float s = Config.SCALE_BY_SCREEN_WIDTH
+                          ? Math.min(dm.widthPixels, dm.heightPixels) / Config.REF_WIDTH_PT
+                          : dm.density;
+                  w = Math.round(Config.PILL_WIDTH_PT * s);
+                  h = Math.max(2, Math.round(Config.PILL_HEIGHT_PT * s));
+                  bottom = Math.round(Config.BOTTOM_PT * s);
+
+                  holder = new FrameLayout(c);
+                  holder.setLayerType(LAYER_TYPE_HARDWARE, null);
+                  holder.addView(shape(0xFFFFFFFF), new FrameLayout.LayoutParams(w, h));
+                  black = shape(0xFF000000);
+                  black.setAlpha(0f);
+                  holder.addView(black, new FrameLayout.LayoutParams(w, h));
+                  addView(holder, new FrameLayout.LayoutParams(w, h, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+                  setAlpha(0f);
+              }
+
+              private View shape(int color) {
+                  View v = new View(getContext());
+                  GradientDrawable d = new GradientDrawable();
+                  d.setColor(color);
+                  d.setCornerRadius(h / 2f);
+                  v.setBackground(d);
+                  return v;
+              }
+
+              int windowHeight() {
+                  return h + bottom;
+              }
+
+              /** Instantly invisible and undimmed (colour is kept). */
+              void hideNow() {
+                  animate().cancel();
+                  holder.animate().cancel();
+                  setAlpha(0f);
+                  holder.setAlpha(1f);
+                  dimOn = false;
+              }
+
+              /** Instantly visible (navigation inside one app). */
+              void showNow() {
+                  animate().cancel();
+                  setAlpha(1f);
+              }
+
+              void show(int ms) {
+                  fade(1f, ms);
+              }
+
+              void hide(int ms) {
+                  fade(0f, ms);
+              }
+
+              private void fade(float to, int ms) {
+                  animate().cancel();
+                  if (getAlpha() == to) return;
+                  animate().alpha(to).setDuration(ms).setInterpolator(EASE).start();
+              }
+
+              /** Smooth fade-out / fade-in (fullscreen apps). */
+              void setDimmed(boolean d) {
+                  if (d == dimOn) return;
+                  dimOn = d;
+                  holder.animate().cancel();
+                  holder.animate().alpha(d ? Config.FULLSCREEN_ALPHA : 1f)
+                          .setDuration(Config.DIM_MS).setInterpolator(EASE).start();
+              }
+
+              /** Smooth white <-> black change; snaps instantly while the pill is invisible. */
+              void setBlack(boolean b) {
+                  if (b == blackOn) return;
+                  blackOn = b;
+                  black.animate().cancel();
+                  if (getAlpha() == 0f) {
+                      black.setAlpha(b ? 1f : 0f);
+                      return;
+                  }
+                  black.animate().alpha(b ? 1f : 0f).setDuration(Config.COLOR_MS).setInterpolator(EASE).start();
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/GestureWatcher.java')"
+          cat > 'app/src/main/java/com/my/iosadds/GestureWatcher.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import android.content.Context;
+          import android.os.Looper;
+          import android.util.DisplayMetrics;
+          import android.view.InputChannel;
+          import android.view.InputEvent;
+          import android.view.InputEventReceiver;
+          import android.view.MotionEvent;
+
+          import java.lang.reflect.Method;
+
+          import de.robv.android.xposed.XposedBridge;
+
+          /**
+           * Listens (read only) to every touch on the screen from inside SystemUI, using the same
+           * "gesture monitor" the system uses. Only one thing is looked at: a finger that starts in the
+           * bottom strip and starts moving, or is taken over by the system. That tells OverlayHost
+           * that an app is being left (fully or half), so the pill hides at once.
+           */
+          final class GestureWatcher {
+              private GestureWatcher() {
+              }
+
+              private static Object monitor;
+              private static InputEventReceiver receiver;
+
+              static void install(Context ctx) {
+                  try {
+                      Object im = ctx.getSystemService("input");
+                      Method m = im.getClass().getMethod("monitorGestureInput", String.class, int.class);
+                      monitor = m.invoke(im, "iOSAddsGesture", 0);
+                      InputChannel ch = (InputChannel) monitor.getClass().getMethod("getInputChannel").invoke(monitor);
+                      receiver = new Receiver(ch, Looper.getMainLooper(), ctx);
+                      XposedBridge.log("iOSAdds: gesture monitor ready");
+                  } catch (Throwable t) {
+                      XposedBridge.log("iOSAdds: gesture monitor failed: " + t);
+                  }
+              }
+
+              private static final class Receiver extends InputEventReceiver {
+                  private final Context ctx;
+                  private boolean down = false;
+                  private boolean moved = false;
+                  private float sx;
+                  private float sy;
+
+                  Receiver(InputChannel channel, Looper looper, Context ctx) {
+                      super(channel, looper);
+                      this.ctx = ctx;
+                  }
+
+                  @Override
+                  public void onInputEvent(InputEvent event) {
+                      try {
+                          if (event instanceof MotionEvent) handle((MotionEvent) event);
+                      } catch (Throwable t) {
+                          XposedBridge.log("iOSAdds: gesture event failed: " + t);
+                      } finally {
+                          finishInputEvent(event, false);
+                      }
+                  }
+
+                  private void handle(MotionEvent e) {
+                      int a = e.getActionMasked();
+                      if (a == MotionEvent.ACTION_DOWN) {
+                          DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                          down = e.getY() >= dm.heightPixels - Config.GESTURE_EDGE_DP * dm.density;
+                          moved = false;
+                          sx = e.getX();
+                          sy = e.getY();
+                          return;
+                      }
+                      if (!down) return;
+                      if (a == MotionEvent.ACTION_MOVE) {
+                          if (moved) return;
+                          float slop = Config.GESTURE_SLOP_DP * ctx.getResources().getDisplayMetrics().density;
+                          float dx = e.getX() - sx;
+                          float dy = e.getY() - sy;
+                          if (dx * dx + dy * dy > slop * slop) {
+                              moved = true;
+                              OverlayHost.onSwipeStart();
+                          }
+                      } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                          // CANCEL without movement = the system took the touch over (gesture recognised)
+                          if (!moved && a == MotionEvent.ACTION_CANCEL) {
+                              moved = true;
+                              OverlayHost.onSwipeStart();
+                          }
+                          if (moved) OverlayHost.onSwipeEnd();
+                          down = false;
+                          moved = false;
+                      }
+                  }
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/OverlayHost.java')"
+          cat > 'app/src/main/java/com/my/iosadds/OverlayHost.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import android.app.ActivityManager;
+          import android.app.KeyguardManager;
+          import android.content.BroadcastReceiver;
+          import android.content.ComponentName;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.graphics.PixelFormat;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.view.Gravity;
+          import android.view.WindowInsets;
+          import android.view.WindowManager;
+
+          import java.lang.reflect.Method;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+
+          import de.robv.android.xposed.XposedBridge;
+
+          /**
+           * Lives in SystemUI. Owns the ONE pill window and all the timing logic.
+           * Nothing runs inside the apps any more: SystemUI itself checks (a few times a second, only while
+           * the screen is on) which app is in front, and listens to bottom-edge gestures.
+           */
+          final class OverlayHost {
+              private OverlayHost() {
+              }
+
+              private static final Handler H = new Handler(Looper.getMainLooper());
+
+              private static PillView pill;
+              private static KeyguardManager km;
+              private static PowerManager pm;
+              private static ActivityManager am;
+              private static PackageManager pkgm;
+              private static boolean installed = false;
+
+              /** Screen is on and the check loop is running. */
+              private static boolean active = false;
+              /** Package of the app in front, "" = home screen / lock screen / nothing. */
+              private static String curPkg = "";
+              /** Pill is waiting for the open animation to finish. */
+              private static boolean waiting = false;
+              private static boolean fullscreen = false;
+              private static boolean sawNavVisible = false;
+              /** Finger is on a bottom gesture right now. */
+              private static boolean swiping = false;
+              /** Pill was hidden by a bottom gesture and may return when it ends. */
+              private static boolean gestureHidden = false;
+
+              private static final Set<String> HOME_PKGS = new HashSet<>();
+              private static final Set<String> SKIP = new HashSet<>();
+              private static String lastCandidate = "";
+              private static Method wmMethod;
+              private static boolean wmFailed = false;
+
+              private static final Runnable SHOW = () -> {
+                  waiting = false;
+                  if (curPkg.isEmpty() || pill == null) return;
+                  if (swiping) {
+                      gestureHidden = true; // comes back when the gesture ends
+                      return;
+                  }
+                  pill.show(Prefs.inMs());
+              };
+
+              private static final Runnable DIM = () -> {
+                  if (!curPkg.isEmpty() && fullscreen && pill != null) pill.setDimmed(true);
+              };
+
+              private static final Runnable RECHECK = () -> {
+                  if (swiping || !gestureHidden) return;
+                  gestureHidden = false;
+                  if (active && !curPkg.isEmpty() && pill != null) {
+                      Prefs.refresh();
+                      pill.setDimmed(false);
+                      H.removeCallbacks(DIM);
+                      if (fullscreen) H.postDelayed(DIM, Config.DIM_DELAY_MS);
+                      pill.show(Prefs.inMs());
+                  }
+              };
+
+              private static final Runnable TICK = new Runnable() {
+                  @Override
+                  public void run() {
+                      if (!active) return;
+                      try {
+                          check();
+                      } catch (Throwable t) {
+                          XposedBridge.log("iOSAdds: check failed: " + t);
+                      }
+                      H.postDelayed(this, Config.POLL_MS);
+                  }
+              };
+
+              static synchronized void install(Context app) {
+                  if (installed) return;
+                  installed = true;
+                  try {
+                      km = (KeyguardManager) app.getSystemService(Context.KEYGUARD_SERVICE);
+                      pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
+                      am = (ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
+                      pkgm = app.getPackageManager();
+                      for (String s : Config.SKIP_PACKAGES) SKIP.add(s);
+                      refreshHome();
+
+                      WindowManager wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
+                      pill = new PillView(app);
+                      WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                              pill.w, pill.windowHeight(),
+                              2024, // TYPE_NAVIGATION_BAR_PANEL
+                              WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                                      | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                                      | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                                      | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                                      | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                              PixelFormat.TRANSLUCENT);
+                      lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                      lp.setTitle("iOSAddsPill");
+                      lp.layoutInDisplayCutoutMode =
+                              WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                      wm.addView(pill, lp);
+
+                      IntentFilter f = new IntentFilter(Intent.ACTION_SCREEN_ON);
+                      f.addAction(Intent.ACTION_SCREEN_OFF);
+                      BroadcastReceiver r = new BroadcastReceiver() {
+                          @Override
+                          public void onReceive(Context c, Intent i) {
+                              try {
+                                  if (Intent.ACTION_SCREEN_ON.equals(i.getAction())) {
+                                      start();
+                                  } else {
+                                      stop();
+                                  }
+                              } catch (Throwable t) {
+                                  XposedBridge.log("iOSAdds: screen event failed: " + t);
+                              }
+                          }
+                      };
+                      if (Build.VERSION.SDK_INT >= 33) {
+                          app.registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED);
+                      } else {
+                          app.registerReceiver(r, f);
+                      }
+
+                      GestureWatcher.install(app);
+                      if (pm == null || pm.isInteractive()) start();
+                      XposedBridge.log("iOSAdds: overlay window ready");
+                  } catch (Throwable t) {
+                      XposedBridge.log("iOSAdds: overlay install failed: " + t);
+                  }
+              }
+
+              private static void start() {
+                  if (active) return;
+                  active = true;
+                  swiping = false;
+                  gestureHidden = false;
+                  H.removeCallbacks(TICK);
+                  H.post(TICK);
+              }
+
+              private static void stop() {
+                  active = false;
+                  H.removeCallbacks(TICK);
+                  cancel();
+                  curPkg = "";
+                  waiting = false;
+                  fullscreen = false;
+                  swiping = false;
+                  gestureHidden = false;
+                  if (pill != null) {
+                      Prefs.refresh();
+                      pill.hide(Prefs.outMs());
+                  }
+              }
+
+              /** One check: which app is in front now? */
+              private static void check() {
+                  String pkg = "";
+                  if (!(km != null && km.isKeyguardLocked())) pkg = topPackage();
+                  if (!pkg.equals(curPkg)) {
+                      setApp(pkg);
+                  } else if (!curPkg.isEmpty()) {
+                      checkFullscreen();
+                  }
+              }
+
+              /** The app in front changed (or we left every app). */
+              private static void setApp(String pkg) {
+                  Prefs.refresh();
+                  cancel();
+                  curPkg = pkg;
+                  fullscreen = false;
+                  gestureHidden = false;
+                  if (pill == null) return;
+                  if (pkg.isEmpty()) {
+                      waiting = false;
+                      pill.hide(Prefs.outMs());
+                      return;
+                  }
+                  // new app: gone at once, comes back after its open animation
+                  waiting = true;
+                  pill.hideNow();
+                  long delay = Math.max(0L, Config.DEFAULT_OPEN_MS + Prefs.offsetMs());
+                  H.postDelayed(SHOW, delay);
+              }
+
+              @SuppressWarnings("deprecation")
+              private static String topPackage() {
+                  List<ActivityManager.RunningTaskInfo> l = am.getRunningTasks(1);
+                  if (l == null || l.isEmpty()) return "";
+                  ActivityManager.RunningTaskInfo t = l.get(0);
+                  ComponentName c = t.topActivity != null ? t.topActivity : t.baseActivity;
+                  if (c == null) return "";
+                  String p = c.getPackageName();
+                  if (!p.equals(lastCandidate)) {
+                      lastCandidate = p;
+                      refreshHome();
+                  }
+                  if (SKIP.contains(p) || HOME_PKGS.contains(p)) return "";
+                  if (windowingMode(t) != 1) return ""; // only full screen (no split screen / pop-up / PiP)
+                  return p;
+              }
+
+              private static void refreshHome() {
+                  try {
+                      Intent i = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+                      List<ResolveInfo> rs = pkgm.queryIntentActivities(i, 0);
+                      HOME_PKGS.clear();
+                      for (ResolveInfo ri : rs) {
+                          if (ri.activityInfo != null) HOME_PKGS.add(ri.activityInfo.packageName);
+                      }
+                  } catch (Throwable t) {
+                      XposedBridge.log("iOSAdds: home lookup failed: " + t);
+                  }
+              }
+
+              private static int windowingMode(Object task) {
+                  try {
+                      if (wmMethod == null && !wmFailed) wmMethod = task.getClass().getMethod("getWindowingMode");
+                      if (wmMethod != null) return (Integer) wmMethod.invoke(task);
+                  } catch (Throwable t) {
+                      wmFailed = true;
+                      wmMethod = null;
+                  }
+                  return 1;
+              }
+
+              /** Immersive apps (system bars hidden): the pill fades out after a while. */
+              private static void checkFullscreen() {
+                  if (pill == null) return;
+                  WindowInsets ins = pill.getRootWindowInsets();
+                  if (ins == null) return;
+                  boolean nav = ins.isVisible(WindowInsets.Type.navigationBars());
+                  boolean status = ins.isVisible(WindowInsets.Type.statusBars());
+                  if (nav) sawNavVisible = true;
+                  boolean fs = !nav && (!status || sawNavVisible);
+                  if (fs == fullscreen) return;
+                  fullscreen = fs;
+                  H.removeCallbacks(DIM);
+                  if (fs) {
+                      H.postDelayed(DIM, Config.DIM_DELAY_MS);
+                  } else {
+                      pill.setDimmed(false);
+                  }
+              }
+
+              /** From HandleHook: the system says how dark the bar icons are (0 = white .. 1 = black). */
+              static void onDarkIntensity(float v) {
+                  if (pill != null) pill.setBlack(v > 0.5f);
+              }
+
+              /** From GestureWatcher: a bottom swipe starts (app is being left, fully or half). */
+              static void onSwipeStart() {
+                  swiping = true;
+                  if (curPkg.isEmpty() || pill == null) return;
+                  gestureHidden = true;
+                  waiting = false;
+                  H.removeCallbacks(SHOW);
+                  H.removeCallbacks(RECHECK);
+                  Prefs.refresh();
+                  pill.hide(Prefs.outMs());
+              }
+
+              /** From GestureWatcher: the bottom swipe ended or was taken over by the system. */
+              static void onSwipeEnd() {
+                  swiping = false;
+                  if (!gestureHidden) return;
+                  H.removeCallbacks(RECHECK);
+                  H.postDelayed(RECHECK, Config.GESTURE_RECHECK_MS);
+              }
+
+              private static void cancel() {
+                  H.removeCallbacks(SHOW);
+                  H.removeCallbacks(DIM);
+                  H.removeCallbacks(RECHECK);
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/PillDrawable.java')"
+          cat > 'app/src/main/java/com/my/iosadds/PillDrawable.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import android.animation.ValueAnimator;
+          import android.app.KeyguardManager;
+          import android.content.Context;
+          import android.content.res.Configuration;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.ColorFilter;
+          import android.graphics.Paint;
+          import android.graphics.PixelFormat;
+          import android.graphics.Rect;
+          import android.graphics.drawable.Drawable;
+          import android.os.PowerManager;
+          import android.os.SystemClock;
+          import android.util.DisplayMetrics;
+          import android.view.animation.Interpolator;
+          import android.view.animation.PathInterpolator;
+
+          /**
+           * The iOS home indicator, drawn into the overlay of the lock screen views (used by KeyguardHook only).
+           * Three independent, eased animations: master opacity (show), dimming, and white/black colour.
+           */
+          final class PillDrawable extends Drawable {
+              static final int MODE_APP = 0;
+              /** Lock screen: hidden only when the screen is off (AOD). Always white. */
+              static final int MODE_KEYGUARD = 1;
+              /** Lock screen fallback host: also hidden when the keyguard is not locked. */
+              static final int MODE_KEYGUARD_STRICT = 2;
+              /** Window-wide pill drawn above the PIN pad: only while the keyguard is locked and the PIN screen is visible. */
+              static final int MODE_BOUNCER = 3;
+
+              /** The standard iOS ease-in-out curve (UIKit curveEaseInOut). */
+              private static final Interpolator EASE = new PathInterpolator(0.42f, 0f, 0.58f, 1f);
+
+              private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final Context ctx;
+              private final int mode;
+              private final PowerManager pm;
+              private final KeyguardManager km;
+              private final float pillW;
+              private final float pillH;
+              private final float bottom;
+
+              /** Master opacity 0..255. */
+              private int alpha = 255;
+              /** 0 = normal, 1 = fully dimmed. */
+              private float dim = 0f;
+              private float dimTarget = 0f;
+              /** 0 = white, 1 = black. */
+              private float colorT = 0f;
+              private float colorTarget = 0f;
+
+              private ValueAnimator alphaAnim;
+              private ValueAnimator dimAnim;
+              private ValueAnimator colorAnim;
+
+              private long lastCheck = 0;
+              private boolean lastOk = true;
+
+              PillDrawable(Context context, int mode) {
+                  this.ctx = context;
+                  this.mode = mode;
+                  this.pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+                  this.km = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
+                  DisplayMetrics dm = context.getResources().getDisplayMetrics();
+                  float s = Config.SCALE_BY_SCREEN_WIDTH
+                          ? Math.min(dm.widthPixels, dm.heightPixels) / Config.REF_WIDTH_PT
+                          : dm.density;
+                  pillW = Config.PILL_WIDTH_PT * s;
+                  pillH = Config.PILL_HEIGHT_PT * s;
+                  bottom = Config.BOTTOM_PT * s;
+              }
+
+              /** Positions the pill at the bottom centre of a host view of size w x h. */
+              void layoutIn(int w, int h) {
+                  if (w <= 0 || h <= 0) return;
+                  int left = Math.round((w - pillW) / 2f);
+                  int top = Math.round(h - bottom - pillH);
+                  setBounds(left, top, left + Math.round(pillW), top + Math.round(pillH));
+              }
+
+              /** Instantly invisible and undimmed (colour is kept). */
+              void hideNow() {
+                  cancel(alphaAnim);
+                  cancel(dimAnim);
+                  dimTarget = 0f;
+                  dim = 0f;
+                  setAlpha(0);
+              }
+
+              /** Instantly visible (navigation inside one app). */
+              void showNow() {
+                  cancel(alphaAnim);
+                  setAlpha(255);
+              }
+
+              /** Smooth fade in. */
+              void show(int durationMs) {
+                  fadeTo(255, durationMs);
+              }
+
+              /** Smooth fade out. */
+              void hide(int durationMs) {
+                  fadeTo(0, durationMs);
+              }
+
+              private void fadeTo(int target, int durationMs) {
+                  cancel(alphaAnim);
+                  if (alpha == target) return;
+                  ValueAnimator a = ValueAnimator.ofInt(alpha, target);
+                  a.setDuration(durationMs);
+                  a.setInterpolator(EASE);
+                  a.addUpdateListener(v -> setAlpha((Integer) v.getAnimatedValue()));
+                  a.start();
+                  alphaAnim = a;
+              }
+
+              /** Smooth dim / undim (fullscreen apps). */
+              void setDimmed(boolean dimmed) {
+                  float target = dimmed ? 1f : 0f;
+                  if (target == dimTarget) return;
+                  dimTarget = target;
+                  cancel(dimAnim);
+                  ValueAnimator a = ValueAnimator.ofFloat(dim, target);
+                  a.setDuration(Config.DIM_MS);
+                  a.setInterpolator(EASE);
+                  a.addUpdateListener(v -> {
+                      dim = (Float) v.getAnimatedValue();
+                      invalidateSelf();
+                  });
+                  a.start();
+                  dimAnim = a;
+              }
+
+              /** Smooth white <-> black change; snaps instantly while the pill is invisible. */
+              void setBlack(boolean black) {
+                  float target = black ? 1f : 0f;
+                  if (target == colorTarget) return;
+                  colorTarget = target;
+                  cancel(colorAnim);
+                  if (alpha == 0) {
+                      colorT = target;
+                      invalidateSelf();
+                      return;
+                  }
+                  ValueAnimator a = ValueAnimator.ofFloat(colorT, target);
+                  a.setDuration(Config.COLOR_MS);
+                  a.setInterpolator(EASE);
+                  a.addUpdateListener(v -> {
+                      colorT = (Float) v.getAnimatedValue();
+                      invalidateSelf();
+                  });
+                  a.start();
+                  colorAnim = a;
+              }
+
+              private static void cancel(ValueAnimator a) {
+                  if (a != null) a.cancel();
+              }
+
+              private int baseColor() {
+                  if (Config.COLOR_MODE == Config.COLOR_BLACK) return 0xFF000000;
+                  if (Config.COLOR_MODE == Config.COLOR_AUTO_NIGHT) {
+                      int m = ctx.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+                      return m == Configuration.UI_MODE_NIGHT_YES ? 0xFFFFFFFF : 0xFF000000;
+                  }
+                  if (Config.COLOR_MODE == Config.COLOR_AUTO_CONTENT && mode == MODE_APP) {
+                      int v = Math.round(255f * (1f - colorT));
+                      return 0xFF000000 | (v << 16) | (v << 8) | v;
+                  }
+                  return 0xFFFFFFFF;
+              }
+
+              private boolean environmentOk() {
+                  if (mode == MODE_APP) return true;
+                  long now = SystemClock.uptimeMillis();
+                  if (now - lastCheck > 200) {
+                      lastCheck = now;
+                      boolean ok = true;
+                      try {
+                          if (pm != null && !pm.isInteractive()) ok = false;
+                          if (ok && (mode == MODE_KEYGUARD_STRICT || mode == MODE_BOUNCER)
+                                  && km != null && !km.isKeyguardLocked()) ok = false;
+                      } catch (Throwable ignored) {
+                      }
+                      lastOk = ok;
+                  }
+                  if (!lastOk) return false;
+                  if (mode == MODE_BOUNCER) return KeyguardHook.bouncerGate();
+                  return true;
+              }
+
+              @Override
+              public void draw(Canvas canvas) {
+                  if (alpha <= 0) return;
+                  Rect b = getBounds();
+                  if (b.isEmpty()) return;
+                  if (!environmentOk()) return;
+                  float factor = 1f - dim * (1f - Config.FULLSCREEN_ALPHA);
+                  int base = baseColor();
+                  paint.setColor(base);
+                  paint.setAlpha(Math.round(Color.alpha(base) * (alpha / 255f) * factor));
+                  float r = b.height() / 2f;
+                  canvas.drawRoundRect(b.left, b.top, b.right, b.bottom, r, r, paint);
+              }
+
+              @Override
+              public void setAlpha(int a) {
+                  if (a == alpha) return;
+                  alpha = a;
+                  invalidateSelf();
+              }
+
+              @Override
+              public int getAlpha() {
+                  return alpha;
+              }
+
+              @Override
+              public void setColorFilter(ColorFilter colorFilter) {
+              }
+
+              @Override
+              public int getOpacity() {
+                  return PixelFormat.TRANSLUCENT;
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/MainActivity.java')"
+          cat > 'app/src/main/java/com/my/iosadds/MainActivity.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+
+          import android.app.Activity;
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.view.animation.PathInterpolator;
+          import android.widget.Button;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.SeekBar;
+          import android.widget.Switch;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import android.provider.Settings;
+
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class MainActivity extends Activity {
+
+              private static final int MIN = -40, MAX = 100;
+              private SeekBar left, right;
+
+              /** Hooked by the module itself: returns true when LSPosed loaded it. */
+              public static boolean isModuleActive() {
+                  return false;
+              }
+
+              private SharedPreferences prefs;
+              private boolean shared = true;
+              private View preview;
+              private final List<Runnable> resets = new ArrayList<>();
+
+              private interface Describe {
+                  String text(int pct);
+              }
+
+              @SuppressWarnings("deprecation")
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  try {
+                      // LSPosed makes this readable by the hooked processes
+                      prefs = getSharedPreferences(Config.PREFS, Context.MODE_WORLD_READABLE);
+                  } catch (SecurityException e) {
+                      shared = false;
+                      prefs = getSharedPreferences(Config.PREFS, Context.MODE_PRIVATE);
+                  }
+
+                  int pad = dp(24);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(pad, pad * 2, pad, pad);
+
+                  String status = getString(isModuleActive() ? R.string.status_on : R.string.status_off);
+                  if (!shared) status += "\n" + getString(R.string.prefs_warning);
+                  box.addView(text(status));
+
+                  box.addView(header("الشريط السفلي"));
+
+                  addSlider(box, "توقيت الظهور", Config.KEY_TIMING, Config.TIMING_MIN, Config.TIMING_MAX, p -> {
+                      int ms = Config.timingMs(p);
+                      if (ms == 0) return "فور انتهاء أنيميشن الفتح";
+                      return ms < 0 ? "قبل النهاية بـ " + (-ms) + " ms" : "بعد النهاية بـ " + ms + " ms";
+                  });
+                  addSlider(box, "مدة أنيميشن الظهور", Config.KEY_IN, Config.SPEED_MIN, Config.SPEED_MAX,
+                          p -> Config.durationMs(Config.BASE_IN_MS, p) + " ms");
+                  addSlider(box, "مدة أنيميشن الاختفاء", Config.KEY_OUT, Config.SPEED_MIN, Config.SPEED_MAX,
+                          p -> Config.durationMs(Config.BASE_OUT_MS, p) + " ms");
+
+                  FrameLayout stage = new FrameLayout(this);
+                  stage.setBackgroundColor(Color.BLACK);
+                  preview = new View(this);
+                  GradientDrawable shape = new GradientDrawable();
+                  shape.setColor(Color.WHITE);
+                  shape.setCornerRadius(dp(3));
+                  preview.setBackground(shape);
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(dp(134), dp(5),
+                          Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                  lp.bottomMargin = dp(8);
+                  stage.addView(preview, lp);
+                  box.addView(stage, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(80)));
+
+                  Button test = new Button(this);
+                  test.setText("معاينة");
+                  test.setOnClickListener(v -> playPreview());
+                  box.addView(test);
+
+                  Button reset = new Button(this);
+                  reset.setText("إعادة الافتراضي");
+                  reset.setOnClickListener(v -> {
+                      for (Runnable r : resets) r.run();
+                  });
+                  box.addView(reset);
+
+                  box.addView(header("شريط الحالة"));
+                  addStatusBarSection(box);
+
+                  box.addView(text("\n" + getString(R.string.instructions)));
+
+                  ScrollView sv = new ScrollView(this);
+                  sv.setFitsSystemWindows(true);
+                  sv.addView(box);
+                  setContentView(sv);
+              }
+
+              private void addSlider(LinearLayout box, String title, String key, int min, int max, Describe d) {
+                  TextView label = text("");
+                  SeekBar bar = new SeekBar(this);
+                  bar.setMin(min);
+                  bar.setMax(max);
+                  int value = Config.clamp(prefs.getInt(key, 0), min, max);
+                  bar.setProgress(value);
+                  label.setText("\n" + title + ": " + value + "% (" + d.text(value) + ")");
+                  bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      @Override
+                      public void onProgressChanged(SeekBar s, int p, boolean fromUser) {
+                          label.setText("\n" + title + ": " + p + "% (" + d.text(p) + ")");
+                          prefs.edit().putInt(key, p).apply();
+                      }
+
+                      @Override
+                      public void onStartTrackingTouch(SeekBar s) {
+                      }
+
+                      @Override
+                      public void onStopTrackingTouch(SeekBar s) {
+                      }
+                  });
+                  resets.add(() -> bar.setProgress(0));
+                  box.addView(label);
+                  box.addView(bar);
+              }
+
+              /** Fades out, then fades back in after a pause that stands for the open animation. */
+              private void playPreview() {
+                  PathInterpolator ease = new PathInterpolator(0.42f, 0f, 0.58f, 1f);
+                  int out = Config.durationMs(Config.BASE_OUT_MS, prefs.getInt(Config.KEY_OUT, 0));
+                  int in = Config.durationMs(Config.BASE_IN_MS, prefs.getInt(Config.KEY_IN, 0));
+                  long wait = Math.max(0L, Config.DEFAULT_OPEN_MS
+                          + Config.timingMs(prefs.getInt(Config.KEY_TIMING, 0)));
+                  preview.animate().cancel();
+                  preview.setAlpha(1f);
+                  preview.animate().alpha(0f).setStartDelay(0).setDuration(out).setInterpolator(ease)
+                          .withEndAction(() -> preview.animate().alpha(1f).setStartDelay(wait)
+                                  .setDuration(in).setInterpolator(ease).start())
+                          .start();
+              }
+
+              private TextView text(String s) {
+                  TextView tv = new TextView(this);
+                  tv.setTextSize(16f);
+                  tv.setLineSpacing(0f, 1.2f);
+                  tv.setText(s);
+                  return tv;
+              }
+
+              private int dp(int v) {
+                  return Math.round(v * getResources().getDisplayMetrics().density);
+              }
+
+              private TextView header(String s) {
+                  TextView t = text(s);
+                  t.setTextSize(22f);
+                  t.setPadding(0, dp(32), 0, dp(12));
+                  return t;
+              }
+              private void addStatusBarSection(LinearLayout box) {
+                  SeekBar both = add(box, "الجهتان معا (+ نحو المنتصف)", 0, MIN, MAX, v -> {
+                      left.setProgress(v - MIN);
+                      right.setProgress(v - MIN);
+                      save("sbs_left", v);
+                      save("sbs_right", v);
+                  });
+                  left = add(box, "اليسار: الساعة والإشعارات", read("sbs_left", 0), MIN, MAX, v -> save("sbs_left", v));
+                  right = add(box, "اليمين: البطارية والشبكة", read("sbs_right", 0), MIN, MAX, v -> save("sbs_right", v));
+                  add(box, "حجم اليسار %", read("sbs_left_scale", 100), 70, 150, v -> save("sbs_left_scale", v));
+                  add(box, "حجم اليمين %", read("sbs_right_scale", 100), 70, 150, v -> save("sbs_right_scale", v));
+                  Switch on = new Switch(this);
+                  on.setText("النوتش (iPhone 13 Pro Max)");
+                  on.setTextSize(18);
+                  on.setPadding(0, 32, 0, 48);
+                  on.setChecked(read("sbs_notch", 0) == 1);
+                  on.setOnCheckedChangeListener((b, checked) -> save("sbs_notch", checked ? 1 : 0));
+                  box.addView(on);
+                  String[] keys = {"sbs_notch_w", "sbs_notch_h", "sbs_notch_r", "sbs_notch_x"};
+                  String[] names = {"عرض النوتش", "طول النوتش", "استدارة الزوايا السفلية", "موضع النوتش يمين ويسار"};
+                  int[] def = {162, 33, 22, 0}, min = {80, 15, 0, -80}, max = {280, 60, 30, 80};
+                  SeekBar[] bars = new SeekBar[4];
+                  for (int i = 0; i < 4; i++) {
+                      String key = keys[i];
+                      bars[i] = add(box, names[i], read(key, def[i]), min[i], max[i], v -> save(key, v));
+                  }
+                  Button reset = new Button(this);
+                  reset.setText("استعادة مقاس الآيفون");
+                  reset.setOnClickListener(b -> {
+                      for (int i = 0; i < 4; i++) {
+                          bars[i].setProgress(def[i] - min[i]);
+                          save(keys[i], def[i]);
+                      }
+                  });
+                  box.addView(reset);
+                  Button restart = new Button(this);
+                  restart.setText("إعادة تشغيل واجهة النظام (SystemUI)");
+                  restart.setOnClickListener(b -> run("pkill -f 'com.android.system[u]i'", false));
+                  box.addView(restart);
+              }
+              interface Done { void set(int value); }
+              private int read(String key, int def) { return Settings.Global.getInt(getContentResolver(), key, def); }
+              private SeekBar add(LinearLayout box, String title, int value, int min, int max, Done done) {
+                  TextView label = new TextView(this);
+                  label.setTextSize(18);
+                  label.setText(title + ": " + value);
+                  SeekBar bar = new SeekBar(this);
+                  bar.setMax(max - min);
+                  bar.setProgress(value - min);
+                  bar.setPadding(32, 24, 32, 64);
+                  bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar s, int p, boolean user) { label.setText(title + ": " + (p + min)); }
+                      public void onStartTrackingTouch(SeekBar s) { }
+                      public void onStopTrackingTouch(SeekBar s) { done.set(s.getProgress() + min); }
+                  });
+                  box.addView(label);
+                  box.addView(bar);
+                  return bar;
+              }
+              private void save(String key, int value) { run("settings put global " + key + " " + value, true); }
+              private void run(String cmd, boolean strict) {
+                  new Thread(() -> {
+                      try {
+                          int code = new ProcessBuilder("su", "-c", cmd).start().waitFor();
+                          if (code != 0 && strict) fail();
+                      } catch (Exception e) { if (strict) fail(); }
+                  }).start();
+              }
+              private void fail() {
+                  runOnUiThread(() -> Toast.makeText(this, "امنح التطبيق صلاحية الروت", Toast.LENGTH_LONG).show());
+              }
+          }
+          IOSADDS_EOF
+
+      - name: Write status bar sources
+        run: |
+          cd "$GITHUB_WORKSPACE/iosadds"
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/StatusBarHook.java')"
+          cat > 'app/src/main/java/com/my/iosadds/StatusBarHook.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+          import android.content.ContentResolver;
+          import android.database.ContentObserver;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.Settings;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.ViewParent;
+          import android.view.ViewTreeObserver;
+          import java.util.HashSet;
+          import java.util.Set;
+          import java.util.WeakHashMap;
+          import de.robv.android.xposed.XC_MethodHook;
+          import de.robv.android.xposed.XposedBridge;
+          import de.robv.android.xposed.XposedHelpers;
+          /** Status bar spacing, scale and notch. Runs inside SystemUI only. */
+          final class StatusBarHook {
+              private static final WeakHashMap<ViewGroup, Runnable> cleanups = new WeakHashMap<>();
+              private static final Set<String> missing = new HashSet<>();
+              static void install() {
+                  final StatusBarHook self = new StatusBarHook();
+                  // status bar + lock screen bar: any systemui view class whose name ends with StatusBarView
+                  XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
+                      @Override
+                      protected void afterHookedMethod(MethodHookParam param) {
+                          Object o = param.thisObject;
+                          if (!(o instanceof ViewGroup)) return;
+                          String n = o.getClass().getName();
+                          if (n.startsWith("com.android.systemui") && n.endsWith("StatusBarView")) {
+                              XposedBridge.log("iOSAdds: bar attached " + n);
+                              self.watch((ViewGroup) o);
+                          }
+                      }
+                  });
+              }
+              private void watch(final ViewGroup bar) {
+                  Runnable old = cleanups.remove(bar);
+                  if (old != null) old.run();
+                  final ContentResolver cr = bar.getContext().getContentResolver();
+                  final String[] keys = {"sbs_left", "sbs_right", "sbs_left_scale", "sbs_right_scale",
+                      "sbs_notch", "sbs_notch_w", "sbs_notch_h", "sbs_notch_r", "sbs_notch_x"};
+                  final int[] def = {0, 0, 100, 100, 0, 162, 33, 22, 0};
+                  final int[] val = new int[keys.length];
+                  View oldNotch = bar.findViewWithTag("sbs_notch");
+                  if (oldNotch != null) bar.removeView(oldNotch);
+                  final NotchView notch = new NotchView(bar, val);
+                  notch.setTag("sbs_notch");
+                  bar.addView(notch, new ViewGroup.LayoutParams(-1, -1));
+                  bar.setClipChildren(false);
+                  bar.setClipToPadding(false);
+                  final Runnable read = () -> {
+                      for (int i = 0; i < keys.length; i++) val[i] = Settings.Global.getInt(cr, keys[i], def[i]);
+                      notch.invalidate();
+                      bar.invalidate();
+                  };
+                  final ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
+                      @Override
+                      public void onChange(boolean selfChange) { read.run(); }
+                  };
+                  for (String key : keys) cr.registerContentObserver(Settings.Global.getUriFor(key), false, observer);
+                  read.run();
+                  // re-applied before each draw: the group width changes as icons come and go
+                  final ViewTreeObserver.OnPreDrawListener pre = () -> {
+                      move(bar, val[0], val[2], 1, "status_bar_start_side_content", "status_bar_start_side_except_heads_up", "status_bar_left_side", "keyguard_carrier_text");
+                      move(bar, val[1], val[3], -1, "status_bar_end_side_content", "system_icons");
+                      return true;
+                  };
+                  bar.getViewTreeObserver().addOnPreDrawListener(pre);
+                  cleanups.put(bar, () -> {
+                      try {
+                          cr.unregisterContentObserver(observer);
+                          bar.getViewTreeObserver().removeOnPreDrawListener(pre);
+                      } catch (Throwable ignored) { }
+                  });
+              }
+              // value > 0 means toward the center
+              private void move(ViewGroup bar, int dp, int scale, int side, String... names) {
+                  for (String name : names) {
+                      int id = bar.getResources().getIdentifier(name, "id", "com.android.systemui");
+                      View v = id == 0 ? null : bar.findViewById(id);
+                      if (v == null) continue;
+                      int dir = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -side : side;
+                      v.setPivotX(dir > 0 ? 0 : v.getWidth());
+                      v.setPivotY(v.getHeight() / 2f);
+                      v.setScaleX(scale / 100f);
+                      v.setScaleY(scale / 100f);
+                      v.setTranslationX(dir * dp * bar.getResources().getDisplayMetrics().density);
+                      for (ViewParent q = v.getParent(); q instanceof ViewGroup; q = q.getParent()) {
+                          ((ViewGroup) q).setClipChildren(false);
+                          ((ViewGroup) q).setClipToPadding(false);
+                          if (q == bar) break;
+                      }
+                      return;
+                  }
+                  String k = bar.getClass().getName() + ":" + names[0];
+                  if (missing.add(k)) XposedBridge.log("iOSAdds: view not found: " + k);
+              }
+          }
+          IOSADDS_EOF
+
+          mkdir -p "$(dirname 'app/src/main/java/com/my/iosadds/NotchView.java')"
+          cat > 'app/src/main/java/com/my/iosadds/NotchView.java' <<'IOSADDS_EOF'
+          package com.my.iosadds;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.Path;
+          import android.view.View;
+          import android.view.ViewGroup;
+          // sizes are in iPhone 13 Pro Max points (screen width 428), scaled to this screen
+          class NotchView extends View {
+              private final ViewGroup bar;
+              private final int[] val;
+              private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+              NotchView(ViewGroup bar, int[] val) {
+                  super(bar.getContext());
+                  this.bar = bar;
+                  this.val = val;
+                  paint.setColor(0xFF000000);
+              }
+              @Override
+              protected void onDraw(Canvas c) {
+                  int width = bar.getWidth();
+                  int screenH = getResources().getDisplayMetrics().heightPixels;
+                  if (val[4] == 0 || width > screenH) return; // off, or landscape
+                  float u = width / 428f;
+                  float w = val[5] * u, h = val[6] * u;
+                  float e = Math.min(6 * u, h / 3);
+                  float r = Math.min(val[7] * u, Math.min(h - e, w / 2));
+                  c.save();
+                  c.translate((width - w) / 2 + val[8] * u - getLeft(), -getTop());
+                  Path p = new Path();
+                  p.moveTo(-e, 0);
+                  p.quadTo(0, 0, 0, e);
+                  p.lineTo(0, h - r);
+                  p.quadTo(0, h, r, h);
+                  p.lineTo(w - r, h);
+                  p.quadTo(w, h, w, h - r);
+                  p.lineTo(w, e);
+                  p.quadTo(w, 0, w + e, 0);
+                  p.close();
+                  c.drawPath(p, paint);
+                  c.restore();
+              }
+          }
+          IOSADDS_EOF
+
+      - name: Write signing key
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p iosadds/keystore
+          base64 -d > iosadds/keystore/iosbar.jks <<'IOSADDS_B64'
+          MIIKNAIBAzCCCd4GCSqGSIb3DQEHAaCCCc8EggnLMIIJxzCCBa4GCSqGSIb3DQEHAaCCBZ8EggWb
+          MIIFlzCCBZMGCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUM
+          MCsEFKmIlf1GHm7K/ifkW+MarsO4jYELAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQB
+          KgQQCSPLmwQygIu6EpM3fDh/uwSCBNCyPJ8QX2aXFk4WQcZZmLAOAiC4j/qgbN8IcKkeHmRrnsc3
+          BpqwHJjf2Ioqnqxd9XtRa9CwM49WvGw8apEMmAuajYGgkwkqjhC6/74agG4OuwlK+Wa3SchBSXo7
+          9rXXj2lWOr1zjkCDr1IYfbLXe0dkoXz+Ky6FZKtHptaHIMnoss9ffDXr9xiwuha0TDjVTGSoDS5h
+          zOH6vkG4z56io0clSjMG/0xdXVHHZayPGZ1s+01xwU9jHQDSYsJJ5iAlkfIqLfvEn5KMQnDRBpGk
+          cp43dMIJGG3RV1t8Hy9E+JKo4PF4aOyYaphw9X7M+xCNOaIIN5rSnwGQhA/f3ntOL/qmqMPRaVvI
+          KW0H8CpwNt4hyeS8KqBhCQX0xNztd+RdwN0oYBvrZe3FhEO/Qa0JAc8919D6ck+MfdewrOhIt+1d
+          fRWPg1U1m5wpB3AX9/PEgVI/aLaikCJQzJYnDqWWSNSZZc6qlz5FFhaNMLKblVNbE+0qJZjrffd0
+          SMEkQX1QKsiEnEsHY5uzHzQDich+KiE53mLvv5zflOvfdnTjKVrHQCByHY0hGAl2VdqVWio6eBNP
+          nJmS/D+Ne6vpk1vY21jsN/bpqZqDF07wZEHIHdcjHz1ju+vgrjgdzbQ5ahuNPd42BUA4kNmkPxQn
+          YXBSNrDGd1PmW/NkZYjzZUbVEP02NUAIlgv8hAwbG+mUshYqvbvG317nWyBfOZWCjteNgUvHIhqq
+          /n1KiwD4QNgC5oMFFe87ndVkuniXeJluFq1E7DivzHHBer/ZqhxI+F4Ty7glJgmdWAw3OCKBTtfe
+          kmdhkAnpt/JfPtuhlvRyYsiOMbgz1674ZbhkldCppOoO7151kHZrU56tdC2T7pmoVg9ibxnyGQkK
+          J5QaY7Co/YJClKeUF5VjNpUOgRj9d7uN2OvR/a3cAX26QXI2iSVuKgVKMwFimL/eAeGJxzVthT8p
+          0jxOU8C1n1q/ajA4c5ybUtE8n3mKdcYEcBt9KLK9DaM4Swzr7wyyzq1SQLksffX3nXdy4Tqnos/P
+     
