@@ -1,672 +1,306 @@
-name: Build APK
+name: Build Combined iOS UI Module
+
 on:
-  workflow_dispatch:
   push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/setup-java@v4
+      - name: Checkout full repository history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
-      - name: Create project
+          gradle-version: '8.10.2'
+
+      - name: Reconstruct and merge original feature sources
+        shell: bash
         run: |
-          cat > 'settings.gradle' <<'EOF_F'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          dependencyResolutionManagement { repositories { google(); mavenCentral(); maven { url 'https://api.xposed.info/' } } }
-          include ':app'
-          EOF_F
-          cat > 'build.gradle' <<'EOF_F'
-          plugins { id 'com.android.application' version '8.5.2' apply false }
-          EOF_F
-          mkdir -p 'app'
-          cat > 'app/build.gradle' <<'EOF_F'
-          plugins { id 'com.android.application' }
-          android {
-          namespace 'com.my.barspacing'
-          compileSdk 34
-          defaultConfig { applicationId 'com.my.barspacing'; minSdk 31; targetSdk 34; versionCode 5; versionName '5.0' }
-          }
-          dependencies { compileOnly 'de.robv.android.xposed:api:82' }
-          EOF_F
-          mkdir -p 'app/src/main'
-          cat > 'app/src/main/AndroidManifest.xml' <<'EOF_F'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-          <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
-          <application android:label="Bar Spacing" android:theme="@android:style/Theme.DeviceDefault">
-          <activity android:name=".MainActivity" android:exported="true">
-          <intent-filter>
-          <action android:name="android.intent.action.MAIN" />
-          <category android:name="android.intent.category.LAUNCHER" />
-          </intent-filter>
-          </activity>
-          <meta-data android:name="xposedmodule" android:value="true" />
-          <meta-data android:name="xposeddescription" android:value="Status bar spacing, scale, notch and fonts" />
-          <meta-data android:name="xposedminversion" android:value="82" />
-          <meta-data android:name="xposedscope" android:resource="@array/scope" />
-          </application>
-          </manifest>
-          EOF_F
-          mkdir -p 'app/src/main/res/values'
-          cat > 'app/src/main/res/values/arrays.xml' <<'EOF_F'
-          <resources><string-array name="scope"><item>com.android.systemui</item><item>com.android.settings</item><item>com.sec.android.app.launcher</item><item>com.samsung.android.dialer</item><item>com.samsung.android.incallui</item><item>com.samsung.android.messaging</item><item>com.samsung.android.app.contacts</item><item>com.sec.android.gallery3d</item><item>com.sec.android.app.camera</item><item>com.sec.android.app.clockpackage</item><item>com.samsung.android.calendar</item><item>com.samsung.android.app.notes</item><item>com.sec.android.app.popupcalculator</item><item>com.samsung.android.honeyboard</item><item>com.instagram.android</item><item>com.whatsapp</item><item>org.telegram.messenger</item><item>com.openai.chatgpt</item><item>com.android.chrome</item><item>com.google.android.googlequicksearchbox</item></string-array></resources>
-          EOF_F
-          mkdir -p 'app/src/main/assets'
-          cat > 'app/src/main/assets/xposed_init' <<'EOF_F'
-          com.my.barspacing.Hook
-          EOF_F
-          mkdir -p 'app/src/main/java/com/my/barspacing'
-          cat > 'app/src/main/java/com/my/barspacing/Hook.java' <<'EOF_F'
-          package com.my.barspacing;
-          import android.content.ContentResolver;
-          import android.database.ContentObserver;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.provider.Settings;
-          import android.view.View;
-          import android.view.ViewGroup;
-          import android.view.ViewParent;
-          import android.view.ViewTreeObserver;
-          import java.util.HashSet;
-          import java.util.Set;
-          import java.util.WeakHashMap;
-          import de.robv.android.xposed.IXposedHookLoadPackage;
-          import de.robv.android.xposed.XC_MethodHook;
-          import de.robv.android.xposed.XposedBridge;
-          import de.robv.android.xposed.XposedHelpers;
-          import de.robv.android.xposed.callbacks.XC_LoadPackage;
-          public class Hook implements IXposedHookLoadPackage {
-          private static final WeakHashMap<ViewGroup, Runnable> cleanups = new WeakHashMap<>();
-          private static final Set<String> missing = new HashSet<>();
-          @Override
-          public void handleLoadPackage(XC_LoadPackage.LoadPackageParam p) {
-          try {
-          FontHook.install(p);
-          } catch (Throwable t) {
-          XposedBridge.log("BarSpacing font: " + t);
-          }
-          if (!p.packageName.equals("com.android.systemui")) return;
-          // status bar + lock screen bar: any systemui view class whose name ends with StatusBarView
-          XposedHelpers.findAndHookMethod(View.class, "onAttachedToWindow", new XC_MethodHook() {
-          @Override
-          protected void afterHookedMethod(MethodHookParam param) {
-          Object o = param.thisObject;
-          if (!(o instanceof ViewGroup)) return;
-          String n = o.getClass().getName();
-          if (n.startsWith("com.android.systemui") && n.endsWith("StatusBarView")) {
-          XposedBridge.log("BarSpacing: bar attached " + n);
-          watch((ViewGroup) o);
-          }
-          }
-          });
-          }
-          private void watch(final ViewGroup bar) {
-          Runnable old = cleanups.remove(bar);
-          if (old != null) old.run();
-          final ContentResolver cr = bar.getContext().getContentResolver();
-          final String[] keys = {"sbs_left", "sbs_right", "sbs_left_scale", "sbs_right_scale",
-          "sbs_notch", "sbs_notch_w", "sbs_notch_h", "sbs_notch_r", "sbs_notch_x"};
-          final int[] def = {0, 0, 100, 100, 0, 162, 33, 22, 0};
-          final int[] val = new int[keys.length];
-          View oldNotch = bar.findViewWithTag("sbs_notch");
-          if (oldNotch != null) bar.removeView(oldNotch);
-          final NotchView notch = new NotchView(bar, val);
-          notch.setTag("sbs_notch");
-          bar.addView(notch, new ViewGroup.LayoutParams(-1, -1));
-          bar.setClipChildren(false);
-          bar.setClipToPadding(false);
-          final Runnable read = () -> {
-          for (int i = 0; i < keys.length; i++) val[i] = Settings.Global.getInt(cr, keys[i], def[i]);
-          notch.invalidate();
-          bar.invalidate();
-          };
-          final ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
-          @Override
-          public void onChange(boolean selfChange) { read.run(); }
-          };
-          for (String key : keys) cr.registerContentObserver(Settings.Global.getUriFor(key), false, observer);
-          read.run();
-          // re-applied before each draw: the group width changes as icons come and go
-          final ViewTreeObserver.OnPreDrawListener pre = () -> {
-          move(bar, val[0], val[2], 1, "status_bar_start_side_content", "status_bar_start_side_except_heads_up", "status_bar_left_side", "keyguard_carrier_text");
-          move(bar, val[1], val[3], -1, "status_bar_end_side_content", "system_icons");
-          return true;
-          };
-          bar.getViewTreeObserver().addOnPreDrawListener(pre);
-          cleanups.put(bar, () -> {
-          try {
-          cr.unregisterContentObserver(observer);
-          bar.getViewTreeObserver().removeOnPreDrawListener(pre);
-          } catch (Throwable ignored) { }
-          });
-          }
-          // value > 0 means toward the center
-          private void move(ViewGroup bar, int dp, int scale, int side, String... names) {
-          for (String name : names) {
-          int id = bar.getResources().getIdentifier(name, "id", "com.android.systemui");
-          View v = id == 0 ? null : bar.findViewById(id);
-          if (v == null) continue;
-          int dir = bar.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? -side : side;
-          v.setPivotX(dir > 0 ? 0 : v.getWidth());
-          v.setPivotY(v.getHeight() / 2f);
-          v.setScaleX(scale / 100f);
-          v.setScaleY(scale / 100f);
-          v.setTranslationX(dir * dp * bar.getResources().getDisplayMetrics().density);
-          for (ViewParent q = v.getParent(); q instanceof ViewGroup; q = q.getParent()) {
-          ((ViewGroup) q).setClipChildren(false);
-          ((ViewGroup) q).setClipToPadding(false);
-          if (q == bar) break;
-          }
-          return;
-          }
-          String k = bar.getClass().getName() + ":" + names[0];
-          if (missing.add(k)) XposedBridge.log("BarSpacing: view not found: " + k);
-          }
-          }
-          EOF_F
-          mkdir -p 'app/src/main/java/com/my/barspacing'
-          cat > 'app/src/main/java/com/my/barspacing/FontHook.java' <<'EOF_F'
-          package com.my.barspacing;
-          import android.app.Application;
-          import android.content.ContentResolver;
-          import android.content.Context;
-          import android.content.pm.ApplicationInfo;
-          import android.graphics.Typeface;
-          import android.provider.Settings;
-          import java.io.File;
-          import java.io.FileOutputStream;
-          import java.io.InputStream;
-          import java.io.OutputStream;
-          import java.util.Arrays;
-          import java.util.HashMap;
-          import java.util.HashSet;
-          import java.util.Map;
-          import java.util.Set;
-          import java.util.zip.ZipEntry;
-          import java.util.zip.ZipFile;
-          import de.robv.android.xposed.XC_MethodHook;
-          import de.robv.android.xposed.XposedBridge;
-          import de.robv.android.xposed.XposedHelpers;
-          import de.robv.android.xposed.callbacks.XC_LoadPackage;
-          // Replaces the default app font inside each hooked process.
-          // Group A: system apps + a few chat apps. Group B: everything else (user apps, Google, Chrome).
-          // Fonts are read from installed font APKs; the setting value is "apkPath|entryInsideApk".
-          final class FontHook {
-          static final String ON = "sbs_font_on", MED = "sbs_font_med";
-          static final String[] KEYS_A = {"sbs_fa_reg", "sbs_fa_bold"};
-          static final String[] KEYS_B = {"sbs_fb_reg", "sbs_fb_bold"};
-          private static final Set<String> FORCE_A = new HashSet<>(Arrays.asList(
-          "com.instagram.android", "com.whatsapp", "com.whatsapp.w4b",
-          "org.telegram.messenger", "org.telegram.messenger.web", "com.openai.chatgpt"));
-          // Samsung ships these as system apps, but they belong to group B
-          private static final Set<String> FORCE_B = new HashSet<>(Arrays.asList(
-          "com.android.chrome", "com.google.android.googlequicksearchbox"));
-          private static boolean done;
-          private static boolean medBold = true;
-          private static Typeface reg, bold, regItalic, boldItalic;
-          static void install(XC_LoadPackage.LoadPackageParam p) {
-          if (!p.isFirstApplication || p.appInfo == null) return;
-          if (p.packageName.equals("android") || p.packageName.equals("com.my.barspacing")) return;
-          final boolean groupB = isGroupB(p.packageName, p.appInfo);
-          XposedHelpers.findAndHookMethod(Application.class, "attach", Context.class, new XC_MethodHook() {
-          @Override
-          protected void afterHookedMethod(MethodHookParam param) {
-          if (done) return;
-          done = true;
-          try {
-          run((Application) param.thisObject, groupB);
-          } catch (Throwable t) {
-          XposedBridge.log("BarSpacing font: " + t);
-          }
-          }
-          });
-          }
-          private static boolean isGroupB(String pkg, ApplicationInfo ai) {
-          if (FORCE_B.contains(pkg)) return true;
-          if (FORCE_A.contains(pkg)) return false;
-          boolean system = (ai.flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
-          return !system;
-          }
-          private static void run(Application app, boolean groupB) throws Exception {
-          ContentResolver cr = app.getContentResolver();
-          if (Settings.Global.getInt(cr, ON, 0) != 1) return;
-          medBold = Settings.Global.getInt(cr, MED, 1) == 1;
-          String[] keys = groupB ? KEYS_B : KEYS_A;
-          // device-protected storage: available on the lock screen, before the first unlock
-          File dir = app.createDeviceProtectedStorageContext().getCacheDir();
-          Typeface r = load(dir, Settings.Global.getString(cr, keys[0]));
-          Typeface b = load(dir, Settings.Global.getString(cr, keys[1]));
-          if (r == null && b == null) return;
-          if (r == null) r = Typeface.DEFAULT;
-          if (b == null) b = (r == Typeface.DEFAULT) ? Typeface.DEFAULT_BOLD : Typeface.create(r, Typeface.BOLD);
-          reg = r;
-          bold = b;
-          regItalic = Typeface.create(r, Typeface.ITALIC);
-          boldItalic = Typeface.create(b, Typeface.ITALIC);
-          applyStatics();
-          hookCreate();
-          }
-          // copies the font out of the font APK into this app's cache (once) and loads it
-          private static Typeface load(File dir, String spec) {
-          try {
-          if (spec == null || spec.equals("none")) return null;
-          int i = spec.indexOf('|');
-          if (i <= 0) return null;
-          String apk = spec.substring(0, i), entry = spec.substring(i + 1);
-          File src = new File(apk);
-          if (!src.canRead()) return null;
-          String ext = entry.toLowerCase().endsWith(".otf") ? ".otf" : ".ttf";
-          File out = new File(dir, "sbs_" + Integer.toHexString((apk + "|" + entry).hashCode())
-          + "_" + (src.lastModified() / 1000) + ext);
-          if (!out.exists() || out.length() == 0) {
-          try (ZipFile zip = new ZipFile(src)) {
-          ZipEntry ze = zip.getEntry(entry);
-          if (ze == null) return null;
-          File tmp = new File(dir, out.getName() + "." + android.os.Process.myPid() + ".tmp");
-          try (InputStream in = zip.getInputStream(ze); OutputStream os = new FileOutputStream(tmp)) {
-          byte[] buf = new byte[16384];
-          int n;
-          while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
-          }
-          if (!tmp.renameTo(out)) {
-          tmp.delete();
-          if (!out.exists()) return null;
-          }
-          }
-          }
-          return Typeface.createFromFile(out);
-          } catch (Throwable t) {
-          XposedBridge.log("BarSpacing font load failed: " + t);
-          return null;
-          }
-          }
-          private static boolean heavyName(String k) {
-          return k.contains("bold") || k.contains("black") || k.contains("heavy")
-          || (medBold && k.contains("medium"));
-          }
-          private static boolean uiName(String k) {
-          return k.startsWith("sans-serif") || k.startsWith("sec") || k.startsWith("roboto")
-          || k.startsWith("google-sans");
-          }
-          @SuppressWarnings("unchecked")
-          private static void applyStatics() {
-          setStatic("DEFAULT", reg);
-          setStatic("DEFAULT_BOLD", bold);
-          setStatic("SANS_SERIF", reg);
-          try {
-          Typeface[] d = (Typeface[]) XposedHelpers.getStaticObjectField(Typeface.class, "sDefaults");
-          if (d != null && d.length >= 4) {
-          d[0] = reg;
-          d[1] = bold;
-          d[2] = regItalic;
-          d[3] = boldItalic;
-          }
-          } catch (Throwable t) {
-          XposedBridge.log("BarSpacing sDefaults: " + t);
-          }
-          try {
-          Map<String, Typeface> map = (Map<String, Typeface>) XposedHelpers.getStaticObjectField(Typeface.class, "sSystemFontMap");
-          if (map != null) {
-          Map<String, Typeface> copy = new HashMap<>(map);
-          for (String k : copy.keySet()) {
-          if (uiName(k)) copy.put(k, heavyName(k) ? bold : reg);
-          }
-          try {
-          map.putAll(copy);
-          } catch (UnsupportedOperationException e) {
-          XposedHelpers.setStaticObjectField(Typeface.class, "sSystemFontMap", copy);
-          }
-          }
-          } catch (Throwable t) {
-          XposedBridge.log("BarSpacing sSystemFontMap: " + t);
-          }
-          try {
-          XposedHelpers.callStaticMethod(Typeface.class, "setDefault", reg);
-          } catch (Throwable t) {
-          XposedBridge.log("BarSpacing setDefault: " + t);
-          }
-          }
-          private static void setStatic(String name, Typeface v) {
-          try {
-          XposedHelpers.setStaticObjectField(Typeface.class, name, v);
-          } catch (Throwable t) {
-          XposedBridge.log("BarSpacing " + name + ": " + t);
-          }
-          }
-          // apps ask for bold through Typeface.create; hand them our bold file instead of synthetic bold
-          private static void hookCreate() {
-          XC_MethodHook h = new XC_MethodHook() {
-          @Override
-          protected void beforeHookedMethod(MethodHookParam param) {
-          try {
-          Typeface fam = (Typeface) param.args[0];
-          if (fam != null && fam != reg && fam != bold) return;
-          int weight;
-          boolean italic;
-          if (param.args.length == 3) {
-          weight = (Integer) param.args[1];
-          italic = (Boolean) param.args[2];
-          } else {
-          int style = (Integer) param.args[1];
-          weight = (style & Typeface.BOLD) != 0 ? 700 : 400;
-          italic = (style & Typeface.ITALIC) != 0;
-          }
-          boolean heavy = fam == bold || weight >= (medBold ? 500 : 600);
-          param.setResult(heavy ? (italic ? boldItalic : bold) : (italic ? regItalic : reg));
-          } catch (Throwable ignored) {
-          }
-          }
-          };
-          try {
-          XposedHelpers.findAndHookMethod(Typeface.class, "create", Typeface.class, int.class, h);
-          XposedHelpers.findAndHookMethod(Typeface.class, "create", Typeface.class, int.class, boolean.class, h);
-          } catch (Throwable t) {
-          XposedBridge.log("BarSpacing hook create: " + t);
-          }
-          }
-          }
-          EOF_F
-          mkdir -p 'app/src/main/java/com/my/barspacing'
-          cat > 'app/src/main/java/com/my/barspacing/NotchView.java' <<'EOF_F'
-          package com.my.barspacing;
-          import android.graphics.Canvas;
-          import android.graphics.Paint;
-          import android.graphics.Path;
-          import android.view.View;
-          import android.view.ViewGroup;
-          // sizes are in iPhone 13 Pro Max points (screen width 428), scaled to this screen
-          class NotchView extends View {
-          private final ViewGroup bar;
-          private final int[] val;
-          private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-          NotchView(ViewGroup bar, int[] val) {
-          super(bar.getContext());
-          this.bar = bar;
-          this.val = val;
-          paint.setColor(0xFF000000);
-          }
-          @Override
-          protected void onDraw(Canvas c) {
-          int width = bar.getWidth();
-          int screenH = getResources().getDisplayMetrics().heightPixels;
-          if (val[4] == 0 || width > screenH) return; // off, or landscape
-          float u = width / 428f;
-          float w = val[5] * u, h = val[6] * u;
-          float e = Math.min(6 * u, h / 3);
-          float r = Math.min(val[7] * u, Math.min(h - e, w / 2));
-          c.save();
-          c.translate((width - w) / 2 + val[8] * u - getLeft(), -getTop());
-          Path p = new Path();
-          p.moveTo(-e, 0);
-          p.quadTo(0, 0, 0, e);
-          p.lineTo(0, h - r);
-          p.quadTo(0, h, r, h);
-          p.lineTo(w - r, h);
-          p.quadTo(w, h, w, h - r);
-          p.lineTo(w, e);
-          p.quadTo(w, 0, w + e, 0);
-          p.close();
-          c.drawPath(p, paint);
-          c.restore();
-          }
-          }
-          EOF_F
-          mkdir -p 'app/src/main/java/com/my/barspacing'
-          cat > 'app/src/main/java/com/my/barspacing/MainActivity.java' <<'EOF_F'
-          package com.my.barspacing;
-          import android.app.Activity;
-          import android.app.AlertDialog;
-          import android.content.pm.ApplicationInfo;
-          import android.content.pm.PackageManager;
-          import android.os.Bundle;
-          import android.widget.ScrollView;
-          import android.widget.Switch;
-          import android.widget.Button;
-          import android.provider.Settings;
-          import android.widget.LinearLayout;
-          import android.widget.SeekBar;
-          import android.widget.TextView;
-          import android.widget.Toast;
-          import java.util.ArrayList;
-          import java.util.Collections;
-          import java.util.Enumeration;
-          import java.util.List;
-          import java.util.zip.ZipEntry;
-          import java.util.zip.ZipFile;
-          public class MainActivity extends Activity {
-          private static final int MIN = -40, MAX = 100;
-          private SeekBar left, right;
-          @Override
-          protected void onCreate(Bundle state) {
-          super.onCreate(state);
-          LinearLayout box = new LinearLayout(this);
-          box.setOrientation(LinearLayout.VERTICAL);
-          box.setPadding(48, 200, 48, 48);
-          SeekBar both = add(box, "الجهتان معا (+ نحو المنتصف)", 0, MIN, MAX, v -> {
-          left.setProgress(v - MIN);
-          right.setProgress(v - MIN);
-          save("sbs_left", v);
-          save("sbs_right", v);
-          });
-          left = add(box, "اليسار: الساعة والإشعارات", read("sbs_left", 0), MIN, MAX, v -> save("sbs_left", v));
-          right = add(box, "اليمين: البطارية والشبكة", read("sbs_right", 0), MIN, MAX, v -> save("sbs_right", v));
-          add(box, "حجم اليسار %", read("sbs_left_scale", 100), 70, 150, v -> save("sbs_left_scale", v));
-          add(box, "حجم اليمين %", read("sbs_right_scale", 100), 70, 150, v -> save("sbs_right_scale", v));
-          Switch on = new Switch(this);
-          on.setText("النوتش (iPhone 13 Pro Max)");
-          on.setTextSize(18);
-          on.setPadding(0, 32, 0, 48);
-          on.setChecked(read("sbs_notch", 0) == 1);
-          on.setOnCheckedChangeListener((b, checked) -> save("sbs_notch", checked ? 1 : 0));
-          box.addView(on);
-          String[] keys = {"sbs_notch_w", "sbs_notch_h", "sbs_notch_r", "sbs_notch_x"};
-          String[] names = {"عرض النوتش", "طول النوتش", "استدارة الزوايا السفلية", "موضع النوتش يمين ويسار"};
-          int[] def = {162, 33, 22, 0}, min = {80, 15, 0, -80}, max = {280, 60, 30, 80};
-          SeekBar[] bars = new SeekBar[4];
-          for (int i = 0; i < 4; i++) {
-          String key = keys[i];
-          bars[i] = add(box, names[i], read(key, def[i]), min[i], max[i], v -> save(key, v));
-          }
-          Button reset = new Button(this);
-          reset.setText("استعادة مقاس الآيفون");
-          reset.setOnClickListener(b -> {
-          for (int i = 0; i < 4; i++) {
-          bars[i].setProgress(def[i] - min[i]);
-          save(keys[i], def[i]);
-          }
-          });
-          box.addView(reset);
-          addFontSection(box);
-          ScrollView scroll = new ScrollView(this);
-          scroll.addView(box);
-          setContentView(scroll);
-          }
-          interface Done { void set(int value); }
-          private int read(String key, int def) { return Settings.Global.getInt(getContentResolver(), key, def); }
-          private SeekBar add(LinearLayout box, String title, int value, int min, int max, Done done) {
-          TextView label = new TextView(this);
-          label.setTextSize(18);
-          label.setText(title + ": " + value);
-          SeekBar bar = new SeekBar(this);
-          bar.setMax(max - min);
-          bar.setProgress(value - min);
-          bar.setPadding(32, 24, 32, 64);
-          bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-          public void onProgressChanged(SeekBar s, int p, boolean user) { label.setText(title + ": " + (p + min)); }
-          public void onStartTrackingTouch(SeekBar s) { }
-          public void onStopTrackingTouch(SeekBar s) { done.set(s.getProgress() + min); }
-          });
-          box.addView(label);
-          box.addView(bar);
-          return bar;
-          }
-          private void save(String key, int value) { run("settings put global " + key + " " + value, true); }
-          private void saveStr(String key, String value) { run("settings put global " + key + " '" + value + "'", true); }
-          private void run(String cmd, boolean strict) {
-          new Thread(() -> {
-          try {
-          int code = new ProcessBuilder("su", "-c", cmd).start().waitFor();
-          if (code != 0 && strict) fail();
-          } catch (Exception e) { if (strict) fail(); }
-          }).start();
-          }
-          private void fail() {
-          runOnUiThread(() -> Toast.makeText(this, "امنح التطبيق صلاحية الروت", Toast.LENGTH_LONG).show());
-          }
-          // ---------- fonts ----------
-          private static class FontApk {
-          String label, pkg, path;
-          List<String> files = new ArrayList<>();
-          boolean fontish() { return (pkg + " " + label).toLowerCase().contains("font"); }
-          }
-          private List<FontApk> scanned;
-          private void addFontSection(LinearLayout box) {
-          TextView head = new TextView(this);
-          head.setTextSize(22);
-          head.setPadding(0, 96, 0, 16);
-          head.setText("الخط");
-          box.addView(head);
-          Switch on = new Switch(this);
-          on.setText("تفعيل تغيير الخط");
-          on.setTextSize(18);
-          on.setPadding(0, 16, 0, 16);
-          on.setChecked(read("sbs_font_on", 0) == 1);
-          on.setOnCheckedChangeListener((b, checked) -> save("sbs_font_on", checked ? 1 : 0));
-          box.addView(on);
-          Switch med = new Switch(this);
-          med.setText("الوزن المتوسط (Medium) يستخدم الخط العريض");
-          med.setTextSize(16);
-          med.setPadding(0, 16, 0, 32);
-          med.setChecked(read("sbs_font_med", 1) == 1);
-          med.setOnCheckedChangeListener((b, checked) -> save("sbs_font_med", checked ? 1 : 0));
-          box.addView(med);
-          section(box, "القسم 1: النظام والإعدادات وتطبيقات النظام + انستغرام وواتساب وتيليجرام وChatGPT");
-          picker(box, "عادي", "sbs_fa_reg");
-          picker(box, "عريض", "sbs_fa_bold");
-          section(box, "القسم 2: جوجل وكروم وباقي التطبيقات المثبتة");
-          picker(box, "عادي", "sbs_fb_reg");
-          picker(box, "عريض", "sbs_fb_bold");
-          TextView hint = new TextView(this);
-          hint.setTextSize(14);
-          hint.setPadding(0, 24, 0, 24);
-          hint.setText("اضغط مطولا على زر لمسح اختياره. الخط يُطبَّق عند بدء كل تطبيق: أوقف التطبيق إجباريا أو أعد تشغيل الهاتف.");
-          box.addView(hint);
-          Button rescan = new Button(this);
-          rescan.setText("إعادة فحص تطبيقات الخطوط");
-          rescan.setOnClickListener(b -> {
-          scanned = null;
-          Toast.makeText(this, "سيُعاد الفحص عند اختيار الخط", Toast.LENGTH_SHORT).show();
-          });
-          box.addView(rescan);
-          Button restart = new Button(this);
-          restart.setText("إعادة تشغيل واجهة النظام (SystemUI)");
-          restart.setOnClickListener(b -> run("pkill -f 'com.android.system[u]i'", false));
-          box.addView(restart);
-          }
-          private void section(LinearLayout box, String title) {
-          TextView t = new TextView(this);
-          t.setTextSize(16);
-          t.setPadding(0, 32, 0, 8);
-          t.setText(title);
-          box.addView(t);
-          }
-          private static String label(String spec) {
-          if (spec == null || spec.equals("none") || spec.indexOf('|') < 0) return "غير محدد";
-          String entry = spec.substring(spec.indexOf('|') + 1);
-          return entry.substring(entry.lastIndexOf('/') + 1);
-          }
-          private void picker(LinearLayout box, String title, String key) {
-          Button btn = new Button(this);
-          btn.setAllCaps(false);
-          btn.setText(title + ": " + label(Settings.Global.getString(getContentResolver(), key)));
-          btn.setOnClickListener(v -> choose(key, title, btn));
-          btn.setOnLongClickListener(v -> {
-          saveStr(key, "none");
-          btn.setText(title + ": " + label(null));
-          return true;
-          });
-          box.addView(btn);
-          }
-          private void choose(String key, String title, Button btn) {
-          if (scanned != null) {
-          showApps(key, title, btn);
-          return;
-          }
-          Toast.makeText(this, "جارٍ البحث عن الخطوط في التطبيقات...", Toast.LENGTH_SHORT).show();
-          new Thread(() -> {
-          List<FontApk> list = scan();
-          runOnUiThread(() -> {
-          scanned = list;
-          showApps(key, title, btn);
-          });
-          }).start();
-          }
-          // lists installed apps that contain .ttf/.otf files (font APKs first)
-          private List<FontApk> scan() {
-          List<FontApk> out = new ArrayList<>();
-          PackageManager pm = getPackageManager();
-          for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
-          if (ai.sourceDir == null || ai.packageName.equals(getPackageName())) continue;
-          try (ZipFile zip = new ZipFile(ai.sourceDir)) {
-          FontApk f = null;
-          Enumeration<? extends ZipEntry> en = zip.entries();
-          while (en.hasMoreElements()) {
-          String n = en.nextElement().getName();
-          String l = n.toLowerCase();
-          if ((l.endsWith(".ttf") || l.endsWith(".otf")) && n.indexOf('\'') < 0 && n.indexOf('|') < 0) {
-          if (f == null) {
-          f = new FontApk();
-          f.label = String.valueOf(pm.getApplicationLabel(ai));
-          f.pkg = ai.packageName;
-          f.path = ai.sourceDir;
-          }
-          f.files.add(n);
-          }
-          }
-          if (f != null) out.add(f);
-          } catch (Exception ignored) { }
-          }
-          Collections.sort(out, (a, c) -> {
-          int x = a.fontish() ? 0 : 1, y = c.fontish() ? 0 : 1;
-          return x != y ? x - y : a.label.compareToIgnoreCase(c.label);
-          });
-          return out;
-          }
-          private void showApps(String key, String title, Button btn) {
-          if (scanned.isEmpty()) {
-          scanned = null;
-          Toast.makeText(this, "لم أجد تطبيق خط. ثبّت APK الخط ثم أعد المحاولة", Toast.LENGTH_LONG).show();
-          return;
-          }
-          String[] names = new String[scanned.size()];
-          for (int i = 0; i < names.length; i++) names[i] = scanned.get(i).label + " (" + scanned.get(i).files.size() + ")";
-          new AlertDialog.Builder(this)
-          .setTitle(title + ": اختر تطبيق الخط")
-          .setItems(names, (d, i) -> showFiles(key, title, btn, scanned.get(i)))
-          .setNegativeButton("إلغاء", null)
-          .show();
-          }
-          private void showFiles(String key, String title, Button btn, FontApk f) {
-          String[] names = f.files.toArray(new String[0]);
-          new AlertDialog.Builder(this)
-          .setTitle(f.label)
-          .setItems(names, (d, i) -> {
-          String spec = f.path + "|" + f.files.get(i);
-          saveStr(key, spec);
-          btn.setText(title + ": " + label(spec));
-          })
-          .setNegativeButton("إلغاء", null)
-          .show();
-          }
-          }
-          EOF_F
-      - name: Build
-        run: gradle assembleDebug
-      - uses: actions/upload-artifact@v4
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+          import textwrap
+
+          REPO_ROOT = Path.cwd()
+          PROJECT = REPO_ROOT / "iosbar"
+
+          IOSBAR_COMMIT = "8b0f3b427ef16372c6319b534c92b8869cb34bfc"
+          BARSPACING_COMMIT = "c62f962037755870828e1a6751255606c33a11fa"
+
+          def workflow_at(commit):
+              return subprocess.check_output(
+                  ["git", "show", f"{commit}:.github/workflows/blank.yml"],
+                  text=True,
+                  encoding="utf-8"
+              )
+
+          def extract_generated_files(source):
+              pattern = re.compile(
+                  r"""cat > ['"]([^'"]+)['"] <<['"]([^'"]+)['"]\r?\n(.*?)\r?\n\s*\2""",
+                  re.DOTALL
+              )
+              result = {}
+              for match in pattern.finditer(source):
+                  path, body = match.group(1), match.group(3)
+                  result[path] = textwrap.dedent(body).rstrip() + "\n"
+              return result
+
+          iosbar_source = extract_generated_files(workflow_at(IOSBAR_COMMIT))
+          barspacing_source = extract_generated_files(workflow_at(BARSPACING_COMMIT))
+
+          required_iosbar = [
+              "settings.gradle",
+              "build.gradle",
+              "app/build.gradle",
+              "app/src/main/AndroidManifest.xml",
+              "app/src/main/assets/xposed_init",
+              "app/src/main/java/com/my/iosbar/MainHook.java",
+              "app/src/main/java/com/my/iosbar/MainActivity.java",
+              "app/src/main/java/com/my/iosbar/SystemUiHook.java",
+              "app/src/main/java/com/my/iosbar/HandleHook.java",
+              "app/src/main/java/com/my/iosbar/KeyguardHook.java",
+              "app/src/main/java/com/my/iosbar/OverlayHost.java",
+          ]
+          required_barspacing = [
+              "app/src/main/java/com/my/barspacing/Hook.java",
+              "app/src/main/java/com/my/barspacing/NotchView.java",
+              "app/src/main/java/com/my/barspacing/MainActivity.java",
+          ]
+
+          for path in required_iosbar:
+              if path not in iosbar_source:
+                  raise SystemExit(f"Missing original iOSBar source file: {path}")
+          for path in required_barspacing:
+              if path not in barspacing_source:
+                  raise SystemExit(f"Missing original BarSpacing source file: {path}")
+
+          if PROJECT.exists():
+              import shutil
+              shutil.rmtree(PROJECT)
+          PROJECT.mkdir(parents=True)
+
+          def write_project_file(relative_path, content):
+              destination = PROJECT / relative_path
+              destination.parent.mkdir(parents=True, exist_ok=True)
+              destination.write_text(content, encoding="utf-8")
+
+          # Keep the complete original iOSBar app, Gradle setup and compile-time Xposed stubs.
+          for relative_path, content in iosbar_source.items():
+              write_project_file(relative_path, content)
+
+          # Add the original BarSpacing hook with its font hook call removed.
+          hook = barspacing_source["app/src/main/java/com/my/barspacing/Hook.java"]
+          hook, replacements = re.subn(
+              r"try\s*\{\s*FontHook\.install\(p\);\s*\}\s*"
+              r"catch\s*\(Throwable t\)\s*\{\s*"
+              r"XposedBridge\.log\(\"BarSpacing font: \"\s*\+\s*t\);\s*\}\s*",
+              "",
+              hook,
+              count=1
+          )
+          if replacements != 1 or "FontHook" in hook or re.search(r"\bfont\b", hook, re.I):
+              raise SystemExit("Could not safely remove the BarSpacing font hook")
+          write_project_file("app/src/main/java/com/my/barspacing/Hook.java", hook)
+
+          # Add the original notch drawing implementation unchanged.
+          write_project_file(
+              "app/src/main/java/com/my/barspacing/NotchView.java",
+              barspacing_source["app/src/main/java/com/my/barspacing/NotchView.java"]
+          )
+
+          # Turn the original BarSpacing settings screen into a second screen in the same APK.
+          activity = barspacing_source["app/src/main/java/com/my/barspacing/MainActivity.java"]
+          if "// ---------- fonts ----------" not in activity:
+              raise SystemExit("Could not locate the original BarSpacing font section")
+          activity = activity.split("// ---------- fonts ----------", 1)[0]
+          activity = activity.replace(
+              "public class MainActivity extends Activity",
+              "public class BarSpacingActivity extends Activity",
+              1
+          )
+          activity, removed_calls = re.subn(
+              r"^\s*addFontSection\(box\);\s*$",
+              "",
+              activity,
+              count=1,
+              flags=re.MULTILINE
+          )
+          if removed_calls != 1:
+              raise SystemExit("Could not remove the font settings screen")
+
+          activity = activity.replace(
+              "box.addView(reset);",
+              "box.addView(reset);\n"
+              "Button restart = new Button(this);\n"
+              "restart.setText(\"إعادة تشغيل واجهة النظام (SystemUI)\");\n"
+              "restart.setOnClickListener(b -> run(\"pkill -f 'com.android.system[u]i'\", false));\n"
+              "box.addView(restart);",
+              1
+          )
+          activity = re.sub(
+              r"^\s*private void saveStr\(String key, String value\).*?\n",
+              "",
+              activity,
+              count=1,
+              flags=re.MULTILINE
+          )
+          activity = re.sub(
+              r"^import android\.app\.AlertDialog;\s*\n",
+              "",
+              activity,
+              flags=re.MULTILINE
+          )
+          activity = re.sub(
+              r"^import android\.content\.pm\..*;\s*\n",
+              "",
+              activity,
+              flags=re.MULTILINE
+          )
+          activity = re.sub(
+              r"^import java\..*;\s*\n",
+              "",
+              activity,
+              flags=re.MULTILINE
+          )
+          activity = activity.rstrip() + "\n}\n"
+
+          if re.search(r"Font|font|sbs_f", activity):
+              raise SystemExit("Font-related code remains in BarSpacingActivity")
+          if "إعادة تشغيل واجهة النظام (SystemUI)" not in activity:
+              raise SystemExit("SystemUI restart control is missing")
+          write_project_file(
+              "app/src/main/java/com/my/barspacing/BarSpacingActivity.java",
+              activity
+          )
+
+          # Register both LSPosed entry points in the same module.
+          entry_path = PROJECT / "app/src/main/assets/xposed_init"
+          entries = [line.strip() for line in entry_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+          if "com.my.barspacing.Hook" not in entries:
+              entries.append("com.my.barspacing.Hook")
+          entry_path.write_text("\n".join(entries) + "\n", encoding="utf-8")
+
+          # Register the second settings screen in the same Android application.
+          manifest_path = PROJECT / "app/src/main/AndroidManifest.xml"
+          manifest = manifest_path.read_text(encoding="utf-8")
+          if "com.my.barspacing.BarSpacingActivity" not in manifest:
+              manifest = manifest.replace(
+                  "</application>",
+                  '    <activity android:name="com.my.barspacing.BarSpacingActivity" '
+                  'android:exported="false" />\n</application>',
+                  1
+              )
+          manifest_path.write_text(manifest, encoding="utf-8")
+
+          # Add a button to open the BarSpacing controls from the original iOSBar screen.
+          main_path = PROJECT / "app/src/main/java/com/my/iosbar/MainActivity.java"
+          main_activity = main_path.read_text(encoding="utf-8")
+          if "import android.content.Intent;" not in main_activity:
+              main_activity = main_activity.replace(
+                  "import android.content.Context;",
+                  "import android.content.Context;\nimport android.content.Intent;",
+                  1
+              )
+
+          anchor = "        FrameLayout stage = new FrameLayout(this);"
+          button = (
+              "        Button spacing = new Button(this);\n"
+              "        spacing.setText(\"إعدادات المسافات والنوتش\");\n"
+              "        spacing.setOnClickListener(v -> startActivity(\n"
+              "                new Intent(this, com.my.barspacing.BarSpacingActivity.class)));\n"
+              "        box.addView(spacing);\n\n"
+              + anchor
+          )
+          if "com.my.barspacing.BarSpacingActivity" not in main_activity:
+              if anchor not in main_activity:
+                  raise SystemExit("Could not add the BarSpacing settings button")
+              main_activity = main_activity.replace(anchor, button, 1)
+          main_path.write_text(main_activity, encoding="utf-8")
+
+          # Update module description while keeping its SystemUI-only LSPosed scope.
+          strings_path = PROJECT / "app/src/main/res/values/strings.xml"
+          strings = strings_path.read_text(encoding="utf-8")
+          strings = strings.replace(
+              "iOS home indicator inside apps and the lock screen",
+              "iOS home indicator, status bar spacing and iPhone-style notch"
+          )
+          strings = strings.replace(
+              "تغيير الإعدادات يطبّق عند التنقل بين التطبيقات، وفي قفل الشاشة بعد إطفائها وتشغيلها.",
+              "تتضمن الواجهة إعدادات مؤشر iOS وإعدادات المسافات والنوتش. إعدادات المسافات والنوتش تحتاج صلاحية root لتُحفظ."
+          )
+          strings = strings.replace(
+              "2) حدّد النطاق «واجهة النظام» (System UI) فقط، ولا تحدّد أي تطبيق آخر.",
+              "2) حدّد واجهة النظام (System UI) وتطبيق IOSBar نفسه ضمن النطاق؛ لا تحدّد بقية التطبيقات."
+          )
+          strings_path.write_text(strings, encoding="utf-8")
+
+          # The module app is in scope only so its own status indicator can detect LSPosed.
+          scope_path = PROJECT / "app/src/main/res/values/arrays.xml"
+          scope = scope_path.read_text(encoding="utf-8")
+          if "<item>com.my.iosbar</item>" not in scope:
+              scope = scope.replace(
+                  "<item>com.android.systemui</item>",
+                  "<item>com.android.systemui</item><item>com.my.iosbar</item>",
+                  1
+              )
+          scope_path.write_text(scope, encoding="utf-8")
+
+          # Final source-level checks before Gradle is allowed to build.
+          java_files = list((PROJECT / "app/src/main/java").rglob("*.java"))
+          all_java = "\n".join(path.read_text(encoding="utf-8") for path in java_files)
+          forbidden = ["FontHook", "FontApk", "addFontSection", "sbs_font_", "تفعيل تغيير الخط"]
+          for marker in forbidden:
+              if marker in all_java:
+                  raise SystemExit(f"Font-system residue found: {marker}")
+
+          if "com.my.iosbar.MainHook" not in entries or "com.my.barspacing.Hook" not in entries:
+              raise SystemExit("Both LSPosed hooks are not registered")
+          if "com.my.barspacing.BarSpacingActivity" not in manifest:
+              raise SystemExit("BarSpacingActivity is not registered")
+          scope_text = (PROJECT / "app/src/main/res/values/arrays.xml").read_text(encoding="utf-8")
+          if "com.android.systemui" not in scope_text or "com.my.iosbar" not in scope_text:
+              raise SystemExit("SystemUI/module-app scope is incomplete")
+
+          print(f"Generated {len(list(PROJECT.rglob('*')))} project entries")
+          print(f"Generated {len(java_files)} Java source files")
+          print("Font-system removal checks passed")
+          print("Both LSPosed hooks are registered")
+
+          PY
+
+      - name: Prepare Android SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build combined APK
+        working-directory: iosbar
+        run: gradle --no-daemon --stacktrace assembleDebug
+
+      - name: Collect APK
+        run: cp iosbar/app/build/outputs/apk/debug/app-debug.apk IOSBar-Combined.apk
+
+      - name: Upload combined APK
+        uses: actions/upload-artifact@v4
         with:
-          name: BarSpacing
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: IOSBar-Combined
+          path: IOSBar-Combined.apk
